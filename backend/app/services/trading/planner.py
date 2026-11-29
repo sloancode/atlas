@@ -276,6 +276,22 @@ def evaluate(
     )
 
 
+def story_of(n: NewsScore | None) -> str:
+    """Key that groups symbols moved by the same headline or filing (its 'why' text)."""
+    return (n.why or "").strip().lower() if n else ""
+
+
+def _drawdown_latched(equity: list[float], pause_pct: float) -> bool:
+    """True once equity fell pause_pct below its running peak, until a new peak is made."""
+    peak, latched = 0.0, False
+    for e in equity:
+        if e > peak:
+            peak, latched = e, False
+        elif peak > 0 and (1 - e / peak) * 100 >= pause_pct:
+            latched = True
+    return latched
+
+
 def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
     if not st.account_is_paper:
         raise PlannerError("Refusing to plan: account is not a paper account.")
@@ -392,6 +408,9 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
     # 2) Guardrails for new trades
     peak = max([st.equity, *st.equity_history])
     drawdown = (1 - st.equity / peak) * 100 if peak > 0 else 0.0
+    latched = cfg.drawdown_latch and _drawdown_latched(
+        [*st.equity_history, st.equity], cfg.drawdown_pause_pct
+    )
     day_pnl = (st.equity / st.last_equity - 1) * 100 if st.last_equity > 0 else 0.0
     gross = sum(abs(p.qty) * p.current_price for s, p in held.items() if s not in exiting)
     today = now_et.date()
@@ -417,6 +436,11 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
     elif drawdown >= cfg.drawdown_pause_pct:
         risk_block = (
             f"{drawdown:.1f}% below peak (pause at {cfg.drawdown_pause_pct:g}%): needs review"
+        )
+    elif latched:
+        risk_block = (
+            f"paused: fell {cfg.drawdown_pause_pct:g}%+ below peak and hasn't made a new high; "
+            "review, then set ATLAS_DRAWDOWN_RESET_DATE=YYYY-MM-DD to resume"
         )
     blocked = risk_block
     if not blocked and st.equity < cfg.min_equity_for_day_trading:
@@ -466,12 +490,16 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
 
     # 4) Entries
     bp = st.buying_power
+    stories: dict[str, int] = {}  # one headline/filing -> new positions opened this run
     for sig in signals:
         reason = blocked
+        story = story_of(st.news.get(sig.symbol)) if sig.news else ""
         if not reason and open_slots <= 0:
             reason = f"max {cfg.max_positions} positions"
         if not reason and entries_today >= cfg.max_new_trades_per_day:
             reason = f"max {cfg.max_new_trades_per_day} new trades today"
+        if not reason and story and stories.get(story, 0) >= cfg.max_entries_per_story:
+            reason = f"max {cfg.max_entries_per_story} new trades per story this run"
         qty = 0
         mult = st.size_mult.get(code(sig), 1.0)
         if not reason:
@@ -517,11 +545,18 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         bp -= value
         open_slots -= 1
         entries_today += 1
+        if story:
+            stories[story] = stories.get(story, 0) + 1
 
     # 5) Crypto, around the clock (long only, cash only)
     from app.services.trading.crypto import plan_crypto
 
-    room = {"gross": gross, "open_slots": open_slots, "entries_today": entries_today}
+    room = {
+        "gross": gross,
+        "open_slots": open_slots,
+        "entries_today": entries_today,
+        "stories": stories,
+    }
     crypto_summary = plan_crypto(st, plan, cfg, now_et, risk_block, room, recent)
     gross, entries_today = room["gross"], room["entries_today"]
 

@@ -14,17 +14,19 @@ account whose number doesn't start with "PA", and never logs the keys.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import re
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
 
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
+from app.services.trading import edgar
 from app.services.trading.cli import state_from_responses
 from app.services.trading.config import DEFAULT, BotConfig
 from app.services.trading.news import score_articles
@@ -199,23 +201,171 @@ def pick_candidates(
     return picked + [s for s in held if _stock_like(s) and s not in picked]
 
 
+def drawdown_reset_date() -> date | None:
+    """ATLAS_DRAWDOWN_RESET_DATE=YYYY-MM-DD: the owner reviewed a drawdown pause on that day."""
+    raw = os.environ.get("ATLAS_DRAWDOWN_RESET_DATE", "").strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        raise EngineError("ATLAS_DRAWDOWN_RESET_DATE must look like 2026-12-01.") from None
+
+
+def merge_scores(*sources: dict[str, dict]) -> dict[str, dict]:
+    """Add the -2..+2 scores per symbol across sources (clamped); keep the strongest 'why'."""
+    total: dict[str, int] = {}
+    why: dict[str, tuple[int, str]] = {}
+    for src in sources:
+        for sym, v in src.items():
+            total[sym] = total.get(sym, 0) + int(v["score"])
+            if abs(v["score"]) > why.get(sym, (0, ""))[0]:
+                why[sym] = (abs(v["score"]), v.get("why", ""))
+    return {sym: {"score": max(-2, min(2, t)), "why": why[sym][1]} for sym, t in total.items() if t}
+
+
+def collect_news(b: PaperBroker, now: datetime, log=None) -> tuple[list[dict], dict, dict]:
+    """(raw Alpaca articles, merged {SYMBOL: score}, per-source status for the report).
+
+    Each source returns the news.py shape {SYMBOL: {"score": -2..2, "why": str}}. To add a
+    source (e.g. X posts later), fetch + score it here, append it to `scored`, and wrap it
+    in try/except like EDGAR so a broken source never stops the run.
+    """
+    log = log or (lambda msg: print(msg, file=sys.stderr))
+    since = now - timedelta(minutes=NEWS_LOOKBACK_MINUTES)
+    articles = b.news(since)
+    alpaca = score_articles(articles)
+    scored, status = [alpaca], {"alpaca": f"{len(articles)} articles, {len(alpaca)} scored"}
+    ua = os.environ.get("SEC_USER_AGENT", "").strip()
+    if not ua:
+        status["sec_edgar"] = "skipped (set SEC_USER_AGENT to 'name email' to enable)"
+    else:
+        try:
+            sec = edgar.fetch_scores(ua, since)
+            scored.append(sec)
+            status["sec_edgar"] = f"{len(sec)} scored"
+        except (edgar.EdgarError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            status["sec_edgar"] = f"error, skipped: {exc}"
+            log(f"SEC EDGAR skipped: {exc}")
+    # Future source (X news/leads) plugs in here, same shape, same fail-soft pattern.
+    return articles, merge_scores(*scored), status
+
+
+def _crypto_bars(b: PaperBroker, pairs, now: datetime) -> dict[str, list]:
+    return b.paged(
+        "/v1beta3/crypto/us/bars",
+        {
+            "symbols": ",".join(pairs),
+            "timeframe": "1Hour",
+            "start": (now - timedelta(days=4)).isoformat(),
+            "limit": 10000,
+        },
+    )
+
+
+def dollar_volume_24h(rows: list[dict], now: datetime) -> float:
+    """Sum of volume x price over the last 24 closed hourly bars."""
+    closed = [
+        r
+        for r in sorted(rows, key=lambda r: r["t"])
+        if datetime.fromisoformat(str(r["t"]).replace("Z", "+00:00")) + timedelta(hours=1) <= now
+    ][-24:]
+    return sum(float(r.get("v") or 0) * float(r.get("vw") or r.get("c") or 0) for r in closed)
+
+
+def crypto_universe(
+    b: PaperBroker, now: datetime, cfg: BotConfig, held: list[str]
+) -> tuple[tuple[str, ...], dict[str, list], str]:
+    """(pairs to trade, their hourly bars, note). Held coins are always kept so they're managed.
+
+    Alpaca crypto is spot, long-only; the planner still only sends market / stop_limit orders
+    (simple class), so new pairs need nothing else. Falls back to cfg.crypto_pairs on error.
+    """
+
+    def norm(s: str) -> str:
+        return s.replace("/", "").upper()
+
+    def fallback(note: str):
+        pairs = tuple(dict.fromkeys([*cfg.crypto_pairs, *held_pairs(cfg.crypto_pairs)]))
+        return pairs, _crypto_bars(b, pairs, now), note
+
+    def held_pairs(known) -> list[str]:
+        by_norm = {norm(p): p for p in known}
+        out = []
+        for h in held:
+            if norm(h) in by_norm:
+                out.append(by_norm[norm(h)])
+            elif norm(h).endswith("USD"):
+                out.append(f"{norm(h)[:-3]}/USD")
+        return out
+
+    if not cfg.crypto_discover:
+        return fallback("fixed list (crypto_discover off)")
+    try:
+        assets = b.get(
+            ALPACA_PAPER_BASE_URL, "/v2/assets", {"asset_class": "crypto", "status": "active"}
+        )
+        found = sorted(
+            {
+                a["symbol"]
+                for a in assets or []
+                if a.get("tradable") and str(a.get("symbol", "")).endswith("/USD")
+            }
+        )
+        if not found:
+            return fallback("fixed list (no tradable USD pairs listed)")
+        keep = list(dict.fromkeys([*found, *held_pairs(found)]))
+        bars = _crypto_bars(b, keep, now)
+    except EngineError as exc:
+        return fallback(f"fixed list (discovery failed: {exc})")
+    liquid = sorted(
+        (
+            p
+            for p in found
+            if dollar_volume_24h(bars.get(p, []), now) >= cfg.crypto_min_24h_dollar_volume
+        ),
+        key=lambda p: dollar_volume_24h(bars.get(p, []), now),
+        reverse=True,
+    )[: cfg.crypto_max_pairs]
+    pairs = tuple(dict.fromkeys([*liquid, *held_pairs(found)]))
+    if not pairs:
+        return fallback("fixed list (no pair passed the liquidity floor)")
+    note = f"{len(liquid)} of {len(found)} tradable USD pairs passed the liquidity floor"
+    return pairs, {p: bars.get(p, []) for p in pairs}, note
+
+
+def screen(snaps: dict, keep: set[str], cfg: BotConfig) -> tuple[dict, list[dict]]:
+    """Drop screener/mover picks (not news or held symbols) that are cheap or thin."""
+    out, dropped = {}, []
+    for sym, s in snaps.items():
+        if sym not in keep:
+            s = s or {}
+            price = float(
+                (s.get("latestTrade") or {}).get("p") or (s.get("dailyBar") or {}).get("c") or 0
+            )
+            prev = s.get("prevDailyBar") or {}
+            dv = float(prev.get("v") or 0) * float(prev.get("c") or 0)
+            if price < cfg.screener_min_price:
+                dropped.append(
+                    {"symbol": sym, "reason": f"screener: under ${cfg.screener_min_price:g}"}
+                )
+                continue
+            if dv < cfg.screener_min_dollar_volume:
+                dropped.append({"symbol": sym, "reason": "screener: too thin yesterday"})
+                continue
+        out[sym] = s
+    return out, dropped
+
+
 def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     data = broker_state(b, now)
     clock = b.get(ALPACA_PAPER_BASE_URL, "/v2/clock")
     feed = data_feed()
-    news = b.news(now - timedelta(minutes=NEWS_LOOKBACK_MINUTES))
-    data["news"] = score_articles(news)
-    data["crypto_bars"] = {
-        "bars": b.paged(
-            "/v1beta3/crypto/us/bars",
-            {
-                "symbols": ",".join(cfg.crypto_pairs),
-                "timeframe": "1Hour",
-                "start": (now - timedelta(days=4)).isoformat(),
-                "limit": 10000,
-            },
-        )
-    }
+    news, data["news"], data["news_sources"] = collect_news(b, now)
+    held_crypto = [p["symbol"] for p in data["positions"] if p.get("asset_class") == "crypto"]
+    pairs, bars, data["crypto_universe"] = crypto_universe(b, now, cfg, held_crypto)
+    data["crypto_pairs"] = pairs
+    data["crypto_bars"] = {"bars": bars}
     data["market_open"] = bool(clock.get("is_open"))
     if not data["market_open"]:
         return data
@@ -234,7 +384,12 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     snaps = b.get(
         ALPACA_DATA_BASE_URL, "/v2/stocks/snapshots", {"symbols": ",".join(cands), "feed": feed}
     )
+    snaps, data["screened_out"] = screen(snaps, set(news_syms) | set(held), cfg)
+    cands = [c for c in cands if c in snaps]
     data["snapshots"] = snaps
+    if not cands:
+        data["assets"] = []
+        return data
     data["daily"] = {
         "bars": b.paged(
             "/v2/stocks/bars",
@@ -343,11 +498,17 @@ def run(
     sleep=time.sleep,
 ) -> dict:
     now = now or datetime.now(UTC)
+    reset = drawdown_reset_date()
     data = gather(b, now, cfg)
+    cfg = dataclasses.replace(cfg, crypto_pairs=tuple(data["crypto_pairs"]))
     report: dict[str, Any] = {
         "ran_at": now.isoformat(timespec="seconds"),
         "market_open": data["market_open"],
+        "news_sources": data["news_sources"],
         "news_scores": data["news"],
+        "crypto_universe": data["crypto_universe"],
+        "crypto_pairs": list(cfg.crypto_pairs),
+        "screened_out": data.get("screened_out", []),
         "rounds": [],
     }
     for rnd in range(MAX_ROUNDS):
@@ -364,6 +525,7 @@ def run(
             news=data["news"],
             assets=data.get("assets"),
             crypto_bars=data["crypto_bars"],
+            drawdown_reset=reset,
         )
         plan = make_plan(state, cfg)
         plan.skipped.extend(skipped)

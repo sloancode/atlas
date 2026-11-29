@@ -176,6 +176,29 @@ that have been working on this account. It doesn't invent new strategies, and wi
 handful of trades the scores are mostly noise, which is why 5 trades are needed before it
 acts on them.
 
+## Data sources and coverage (2026-11-29)
+
+- **Stocks scanned per run:** up to 100. Symbols with scored news go first, then Alpaca's 50
+  most-active stocks and 50 top gainers/losers. Screener/mover picks are dropped before the scan
+  if under `screener_min_price` ($5) or under `screener_min_dollar_volume` ($1M) yesterday.
+- **News:** every Alpaca (Benzinga) headline from the last 60 minutes (paged, up to 500), plus
+  SEC EDGAR 8-K filings when `SEC_USER_AGENT` is set (e.g. `ATLAS bot you@example.com`; the SEC
+  requires a contact). 8-Ks only score items with a clear direction (bankruptcy 1.03 -2,
+  non-reliance 4.02 -2, delisting/listing transfer 3.01 -1, impairment 2.06 -1, unregistered
+  share sales 3.02 -1, auditor change 4.01 -1). If EDGAR fails the run continues on Alpaca news.
+  New sources (X later) plug into `collect_news()` in engine.py with the same shape.
+- **Crypto:** tradable USD pairs from Alpaca's asset list, kept if they did at least
+  `crypto_min_24h_dollar_volume` ($250k) over the last 24 closed hours, most liquid first, at
+  most `crypto_max_pairs` (30). Coins already held are always kept. Falls back to the fixed 12
+  pairs if the asset list can't be read. Only closed hourly bars are used for signals.
+- **Data feed:** `ALPACA_DATA_FEED` = `iex` (free, default), `sip` (Algo Trader Plus) or
+  `delayed_sip`. If you switch to `sip`, raise the dollar-volume floors: they assume IEX volume.
+- **Same-story cap:** one headline or filing opens at most `max_entries_per_story` (2) new
+  positions per run, stocks and crypto together.
+- **Drawdown pause latch:** after a 15% fall from peak the bot stays paused, even if equity
+  recovers a little, until it makes a new high or you set `ATLAS_DRAWDOWN_RESET_DATE=YYYY-MM-DD`
+  (days before that date are ignored). It looks at 3 months of daily equity.
+
 ## Risk limits (whole account, enforced in code)
 
 - ~1% of equity at risk per new trade (a gap through the stop can lose more)

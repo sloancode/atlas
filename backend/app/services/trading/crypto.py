@@ -46,7 +46,7 @@ def _stop_dist(bars: pd.DataFrame, last: float, cfg: BotConfig) -> float:
 def plan_crypto(
     st, plan, cfg: BotConfig, now_et: datetime, risk_block: str | None, room: dict, recent: set
 ) -> dict:
-    from app.services.trading.planner import Action, _cid
+    from app.services.trading.planner import Action, _cid, story_of
 
     pairs = cfg.crypto_pairs
     held = {pair_of(p.symbol, pairs): p for p in st.positions if p.asset_class == "crypto"}
@@ -189,15 +189,19 @@ def plan_crypto(
         kind = "cn" if score >= cfg.min_news_score else "cb"  # for learning.py
         mult = st.size_mult.get(kind, 1.0)
         strength = (2 * score + int(breakout)) * mult
-        signals.append((strength, pair, last, _stop_dist(b, last, cfg), why, kind, mult))
+        story = story_of(news[pair]) if score >= cfg.min_news_score else ""
+        signals.append((strength, pair, last, _stop_dist(b, last, cfg), why, kind, mult, story))
     signals.sort(key=lambda s: s[0], reverse=True)
 
-    for _, pair, last, dist, why, kind, mult in signals:
+    stories = room.setdefault("stories", {})
+    for _, pair, last, dist, why, kind, mult, story in signals:
         reason = risk_block
         if not reason and room["open_slots"] <= 0:
             reason = f"max {cfg.max_positions} positions"
         if not reason and room["entries_today"] >= cfg.max_new_trades_per_day:
             reason = f"max {cfg.max_new_trades_per_day} new trades today"
+        if not reason and story and stories.get(story, 0) >= cfg.max_entries_per_story:
+            reason = f"max {cfg.max_entries_per_story} new trades per story this run"
         qty = 0.0
         if not reason:
             eq = st.equity
@@ -234,6 +238,8 @@ def plan_crypto(
         room["gross"] += value
         room["open_slots"] -= 1
         room["entries_today"] += 1
+        if story:
+            stories[story] = stories.get(story, 0) + 1
 
     return {
         "holdings": sorted(held),

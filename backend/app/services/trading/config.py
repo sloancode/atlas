@@ -18,6 +18,9 @@ class BotConfig:
     max_new_trades_per_day: int = 20
     daily_loss_cap_pct: float = 3.0  # down this much vs yesterday's close: no new trades today
     drawdown_pause_pct: float = 15.0  # this far below peak equity: no new trades until reviewed
+    # Stay paused after such a drop even if equity recovers a bit, until a new equity high or
+    # the owner sets ATLAS_DRAWDOWN_RESET_DATE (days before it are ignored). Window: 3 months.
+    drawdown_latch: bool = True
     min_equity_for_day_trading: float = 26_000.0  # US pattern-day-trader rule needs >= $25k
     allow_short: bool = True
     # --- Universe filters (any US stock that passes) ---
@@ -25,6 +28,12 @@ class BotConfig:
     # Alpaca's free data is the IEX feed, which sees ~2-3% of US volume: $1M/day on IEX is
     # roughly $35-50M/day consolidated. Daily bars and snapshots must both use feed=iex.
     min_avg_dollar_volume: float = 1_000_000.0
+    # Screener / mover candidates (not news or held symbols) are dropped before the scan unless
+    # they trade at >= this price and did >= this dollar volume yesterday (same feed as above).
+    screener_min_price: float = 5.0
+    screener_min_dollar_volume: float = 1_000_000.0
+    # One headline or filing may open at most this many new positions per run.
+    max_entries_per_story: int = 2
     # --- Signals ---
     min_news_score: int = 1  # |score| from the headline read, scale -2..+2
     news_pattern_points: int = 3  # of 5 price checks needed to confirm a news trade
@@ -75,6 +84,12 @@ class BotConfig:
     crypto_max_stop_pct: float = 8.0  # ... at most 8%
     crypto_cooldown_minutes: int = 60
     crypto_min_order_usd: float = 500.0  # skip crumbs left under the caps
+    # Wider crypto universe: tradable USD pairs from Alpaca's asset list, kept if they did at
+    # least this much dollar volume over the last 24 closed hourly bars (Alpaca's own venue),
+    # most liquid first, at most crypto_max_pairs. Falls back to crypto_pairs above on error.
+    crypto_discover: bool = True
+    crypto_min_24h_dollar_volume: float = 250_000.0
+    crypto_max_pairs: int = 30
 
 
 DEFAULT = BotConfig()

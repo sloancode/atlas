@@ -177,6 +177,7 @@ def test_run_buys_crypto_then_places_its_stop():
         side_effect=[httpx.Response(200, json=[]), httpx.Response(200, json=[btc])]
     )
     respx.get(f"{D}/v1beta1/news").respond(json={"news": []})
+    respx.get(f"{T}/v2/assets").respond(500)  # discovery fails -> fixed 12-pair list
     respx.get(f"{D}/v1beta3/crypto/us/bars").respond(
         json={"bars": {"BTC/USD": _hourly_breakout()}, "next_page_token": None}
     )
@@ -203,6 +204,7 @@ def test_dry_run_places_nothing(monkeypatch, capsys):
     respx.get(f"{T}/v2/orders").respond(json=[])
     respx.get(f"{T}/v2/positions").respond(json=[])
     respx.get(f"{D}/v1beta1/news").respond(json={"news": []})
+    respx.get(f"{T}/v2/assets").respond(500)  # discovery fails -> fixed 12-pair list
     respx.get(f"{D}/v1beta3/crypto/us/bars").respond(json={"bars": {"BTC/USD": _hourly_breakout()}})
     posted = respx.post(f"{T}/v2/orders")
     monkeypatch.setenv("ALPACA_API_KEY_ID", "PK")
@@ -212,3 +214,156 @@ def test_dry_run_places_nothing(monkeypatch, capsys):
     assert not posted.called and "SECRETVALUE" not in out
     assert json.loads(out)["rounds"][0]["actions"][0]["action"] == "crypto_buy"
     assert engine.main(["--dry-run"]) == 2  # --paper is required
+
+
+# ---------- wider crypto universe, screener floors, merged news ----------
+
+
+def _bars(price: float, vol: float, n: int = 30) -> list[dict]:
+    return [
+        {
+            "t": (NOW - timedelta(hours=n - i)).isoformat().replace("+00:00", "Z"),
+            "o": price,
+            "h": price,
+            "l": price,
+            "c": price,
+            "v": vol,
+        }
+        for i in range(n)
+    ]
+
+
+@respx.mock
+def test_crypto_universe_discovers_liquid_pairs_and_keeps_holdings():
+    respx.get(f"{T}/v2/assets").respond(
+        json=[
+            {"symbol": "BTC/USD", "tradable": True},
+            {"symbol": "PEPE/USD", "tradable": True},
+            {"symbol": "ETH/USD", "tradable": True},
+            {"symbol": "ETH/BTC", "tradable": True},  # not a USD pair
+            {"symbol": "OLD/USD", "tradable": False},
+            {"symbol": "DOGE/USD", "tradable": True},
+        ]
+    )
+    bars = {
+        "BTC/USD": _bars(100.0, 1_000),  # $100k/hour -> $2.4M/day
+        "ETH/USD": _bars(10.0, 5_000),  # $50k/hour
+        "PEPE/USD": _bars(0.001, 1_000),  # thin
+        "DOGE/USD": _bars(0.1, 1_000),  # thin, but held
+    }
+    route = respx.get(f"{D}/v1beta3/crypto/us/bars").respond(json={"bars": bars})
+    cfg = engine.DEFAULT.__class__(crypto_max_pairs=5)
+    pairs, got, note = engine.crypto_universe(engine.PaperBroker("PK", "S"), NOW, cfg, ["DOGEUSD"])
+    assert pairs == ("BTC/USD", "ETH/USD", "DOGE/USD")  # most liquid first, holding kept
+    assert set(got) == set(pairs) and "2 of 4" in note
+    assert "ETH/BTC" not in route.calls[0].request.url.params["symbols"]
+    cfg1 = engine.DEFAULT.__class__(crypto_max_pairs=1)
+    pairs, _, _ = engine.crypto_universe(engine.PaperBroker("PK", "S"), NOW, cfg1, [])
+    assert pairs == ("BTC/USD",)
+
+
+@respx.mock
+def test_crypto_universe_falls_back_to_fixed_list():
+    respx.get(f"{T}/v2/assets").respond(503)
+    respx.get(f"{D}/v1beta3/crypto/us/bars").respond(json={"bars": {}})
+    pairs, _, note = engine.crypto_universe(engine.PaperBroker("PK", "S"), NOW, engine.DEFAULT, [])
+    assert pairs == engine.DEFAULT.crypto_pairs and "discovery failed" in note
+
+
+def test_dollar_volume_ignores_the_forming_hour():
+    rows = _bars(10.0, 100, n=24) + [
+        {"t": NOW.isoformat().replace("+00:00", "Z"), "c": 10.0, "v": 1e9}
+    ]
+    assert engine.dollar_volume_24h(rows, NOW) == 24 * 1_000
+
+
+def test_screen_drops_cheap_and_thin_screener_picks_only():
+    def snap(p, v):
+        return {"latestTrade": {"p": p}, "prevDailyBar": {"c": p, "v": v}}
+
+    snaps = {
+        "OK": snap(20, 100_000),
+        "PENNY": snap(2, 10_000_000),
+        "THIN": snap(20, 1_000),
+        "NEWSY": snap(2, 10),  # news symbol: left for the planner's own filters
+    }
+    kept, dropped = engine.screen(snaps, {"NEWSY"}, engine.DEFAULT)
+    assert set(kept) == {"OK", "NEWSY"}
+    assert {d["symbol"] for d in dropped} == {"PENNY", "THIN"}
+
+
+def test_merge_scores_adds_and_clamps():
+    a = {"X": {"score": 2, "why": "beat"}, "Y": {"score": 1, "why": "upgrade"}}
+    b = {"X": {"score": 1, "why": "8-K"}, "Y": {"score": -1, "why": "8-K item 3.02"}}
+    assert engine.merge_scores(a, b) == {"X": {"score": 2, "why": "beat"}}
+
+
+@respx.mock
+def test_collect_news_skips_edgar_without_user_agent(monkeypatch):
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    respx.get(f"{D}/v1beta1/news").respond(json={"news": []})
+    _, scores, status = engine.collect_news(engine.PaperBroker("PK", "S"), NOW)
+    assert scores == {} and status["sec_edgar"].startswith("skipped")
+
+
+@respx.mock
+def test_collect_news_survives_an_edgar_outage(monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "ATLAS test test@example.com")
+    article = {"headline": "ACME beats estimates", "symbols": ["ACME"]}
+    respx.get(f"{D}/v1beta1/news").respond(json={"news": [article]})
+    respx.get("https://www.sec.gov/cgi-bin/browse-edgar").respond(503)
+    logs = []
+    _, scores, status = engine.collect_news(engine.PaperBroker("PK", "S"), NOW, log=logs.append)
+    assert scores["ACME"]["score"] == 2 and status["sec_edgar"].startswith("error")
+    assert logs and "EDGAR" in logs[0]
+
+
+def test_drawdown_reset_date_env(monkeypatch):
+    monkeypatch.delenv("ATLAS_DRAWDOWN_RESET_DATE", raising=False)
+    assert engine.drawdown_reset_date() is None
+    monkeypatch.setenv("ATLAS_DRAWDOWN_RESET_DATE", "2026-12-01")
+    assert str(engine.drawdown_reset_date()) == "2026-12-01"
+    monkeypatch.setenv("ATLAS_DRAWDOWN_RESET_DATE", "soon")
+    with pytest.raises(engine.EngineError):
+        engine.drawdown_reset_date()
+
+
+@respx.mock
+def test_market_open_run_scans_news_first_and_screens_movers(monkeypatch):
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    now = datetime(2026, 11, 30, 16, 0, tzinfo=UTC)  # Monday 11 AM ET
+    respx.get(f"{T}/v2/account").respond(json=ACCOUNT)
+    respx.get(f"{T}/v2/clock").respond(json={"is_open": True})
+    respx.get(f"{T}/v2/account/portfolio/history").respond(json={"equity": [100000]})
+    respx.get(f"{T}/v2/orders").respond(json=[])
+    respx.get(f"{T}/v2/positions").respond(json=[])
+    respx.get(f"{T}/v2/assets").respond(500)
+    respx.get(f"{D}/v1beta3/crypto/us/bars").respond(json={"bars": {}})
+    respx.get(f"{D}/v1beta1/news").respond(
+        json={"news": [{"headline": "ACME raises guidance", "symbols": ["ACME"]}]}
+    )
+    respx.get(f"{D}/v1beta1/screener/stocks/most-actives").respond(
+        json={"most_actives": [{"symbol": "THIN"}, {"symbol": "BIG"}]}
+    )
+    respx.get(f"{D}/v1beta1/screener/stocks/movers").respond(
+        json={"gainers": [{"symbol": "PENY", "price": 3}], "losers": []}
+    )
+
+    def snap(p, v):
+        return {
+            "latestTrade": {"p": p},
+            "dailyBar": {"t": now.isoformat(), "o": p, "h": p, "l": p, "c": p, "v": v, "vw": p},
+            "prevDailyBar": {"t": "2026-11-27T05:00:00Z", "c": p, "v": v},
+        }
+
+    snaps = respx.get(f"{D}/v2/stocks/snapshots").respond(
+        json={"ACME": snap(50, 10), "THIN": snap(50, 100), "BIG": snap(50, 10_000_000)}
+    )
+    daily = respx.get(f"{D}/v2/stocks/bars").respond(json={"bars": {}})
+    report = engine.run(engine.PaperBroker("PK", "S"), dry_run=True, now=now)
+    asked = snaps.calls[0].request.url.params["symbols"].split(",")
+    assert asked == ["ACME", "THIN", "BIG"]  # news first; PENY under $5 never asked for
+    assert daily.calls[0].request.url.params["symbols"] == "ACME,BIG"  # THIN screened out
+    assert [d["symbol"] for d in report["screened_out"]] == ["THIN"]
+    assert report["news_scores"]["ACME"]["score"] == 2
+    assert report["crypto_pairs"] == list(engine.DEFAULT.crypto_pairs)
