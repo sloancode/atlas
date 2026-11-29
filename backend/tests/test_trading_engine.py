@@ -49,11 +49,42 @@ def test_candidates_skip_warrants_and_cheap_movers():
         "losers": [{"symbol": "NVDA", "price": 100}],
     }
     assert engine.pick_candidates(actives, movers, ["TSLA"], ["XOM"]) == [
+        "TSLA",
         "NVDA",
         "AMD",
-        "TSLA",
         "XOM",
     ]
+
+
+def test_news_symbols_never_crowded_out():
+    actives = {
+        "most_actives": [{"symbol": f"A{chr(65 + i // 26)}{chr(65 + i % 26)}"} for i in range(100)]
+    }
+    cands = engine.pick_candidates(actives, {}, ["NVDA"], [])
+    assert cands[0] == "NVDA" and len(cands) == engine.MAX_CANDIDATES
+
+
+@respx.mock
+def test_news_follows_pages():
+    route = respx.get(f"{D}/v1beta1/news").mock(
+        side_effect=[
+            httpx.Response(200, json={"news": [{"id": 1}], "next_page_token": "p2"}),
+            httpx.Response(200, json={"news": [{"id": 2}], "next_page_token": None}),
+        ]
+    )
+    got = engine.PaperBroker("PK", "S").news(NOW)
+    assert [a["id"] for a in got] == [1, 2]
+    assert route.calls[1].request.url.params["page_token"] == "p2"
+
+
+def test_data_feed_env(monkeypatch):
+    monkeypatch.delenv("ALPACA_DATA_FEED", raising=False)
+    assert engine.data_feed() == "iex"
+    monkeypatch.setenv("ALPACA_DATA_FEED", "SIP")
+    assert engine.data_feed() == "sip"
+    monkeypatch.setenv("ALPACA_DATA_FEED", "live")
+    with pytest.raises(engine.EngineError):
+        engine.data_feed()
 
 
 def test_order_payloads():

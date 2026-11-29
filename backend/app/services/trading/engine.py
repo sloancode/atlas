@@ -31,7 +31,20 @@ from app.services.trading.news import score_articles
 from app.services.trading.planner import Action, PlannerError, make_plan
 
 ALLOWED_HOSTS = (ALPACA_PAPER_BASE_URL, ALPACA_DATA_BASE_URL)
-MAX_CANDIDATES = 40
+MAX_CANDIDATES = 100  # stocks scanned per run (one snapshot call, one daily-bars page)
+NEWS_LOOKBACK_MINUTES = 60
+NEWS_MAX_PAGES = 10  # Alpaca returns at most 50 articles per page
+FEEDS = ("iex", "sip", "delayed_sip")
+
+
+def data_feed() -> str:
+    """ALPACA_DATA_FEED (default iex, the free feed); sip needs Algo Trader Plus."""
+    feed = os.environ.get("ALPACA_DATA_FEED", "iex").strip().lower() or "iex"
+    if feed not in FEEDS:
+        raise EngineError(f"ALPACA_DATA_FEED must be one of {', '.join(FEEDS)}.")
+    return feed
+
+
 MAX_ROUNDS = 3  # plan -> place -> re-plan after fills
 
 
@@ -78,6 +91,18 @@ class PaperBroker:
             data = self.get(ALPACA_DATA_BASE_URL, path, params)
             for sym, rows in (data.get(key) or {}).items():
                 out.setdefault(sym, []).extend(rows)
+            if not data.get("next_page_token"):
+                break
+            params["page_token"] = data["next_page_token"]
+        return out
+
+    def news(self, start: datetime, max_pages: int = NEWS_MAX_PAGES) -> list[dict]:
+        """Every article since `start` (newest first), following next_page_token."""
+        out: list[dict] = []
+        params: dict = {"start": start.isoformat(), "limit": 50, "sort": "desc"}
+        for _ in range(max_pages):
+            data = self.get(ALPACA_DATA_BASE_URL, "/v1beta1/news", params)
+            out.extend(data.get("news") or [])
             if not data.get("next_page_token"):
                 break
             params["page_token"] = data["next_page_token"]
@@ -156,19 +181,20 @@ def _stock_like(sym: str) -> bool:
 def pick_candidates(
     actives: dict, movers: dict, news_syms: list[str], held: list[str]
 ) -> list[str]:
+    """News symbols first (a news trade needs its symbol scanned), then actives and movers."""
     seen: list[str] = []
 
     def add(sym: str) -> None:
         if sym and _stock_like(sym) and sym not in seen:
             seen.append(sym)
 
+    for sym in news_syms:
+        add(sym)
     for row in actives.get("most_actives") or []:
         add(row.get("symbol", ""))
     for row in (movers.get("gainers") or []) + (movers.get("losers") or []):
         if float(row.get("price") or 0) >= DEFAULT.min_price:
             add(row.get("symbol", ""))
-    for sym in news_syms:
-        add(sym)
     picked = seen[:MAX_CANDIDATES]
     return picked + [s for s in held if _stock_like(s) and s not in picked]
 
@@ -176,11 +202,8 @@ def pick_candidates(
 def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     data = broker_state(b, now)
     clock = b.get(ALPACA_PAPER_BASE_URL, "/v2/clock")
-    news = b.get(
-        ALPACA_DATA_BASE_URL,
-        "/v1beta1/news",
-        {"start": (now - timedelta(minutes=60)).isoformat(), "limit": 50, "sort": "desc"},
-    ).get("news", [])
+    feed = data_feed()
+    news = b.news(now - timedelta(minutes=NEWS_LOOKBACK_MINUTES))
     data["news"] = score_articles(news)
     data["crypto_bars"] = {
         "bars": b.paged(
@@ -197,10 +220,11 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     if not data["market_open"]:
         return data
     held = [p["symbol"] for p in data["positions"] if p.get("asset_class") != "crypto"]
-    news_syms = [s for a in news for s in (a.get("symbols") or []) if len(a.get("symbols")) <= 3]
+    # Only symbols whose news actually scored; neutral headlines don't need a scan slot.
+    news_syms = [s for s in data["news"] if "/" not in s and not s.endswith("USD")]
     cands = pick_candidates(
-        b.get(ALPACA_DATA_BASE_URL, "/v1beta1/screener/stocks/most-actives", {"top": 30}),
-        b.get(ALPACA_DATA_BASE_URL, "/v1beta1/screener/stocks/movers", {"top": 20}),
+        b.get(ALPACA_DATA_BASE_URL, "/v1beta1/screener/stocks/most-actives", {"top": 50}),
+        b.get(ALPACA_DATA_BASE_URL, "/v1beta1/screener/stocks/movers", {"top": 50}),
         news_syms,
         held,
     )
@@ -208,7 +232,7 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     if not cands:
         return data
     snaps = b.get(
-        ALPACA_DATA_BASE_URL, "/v2/stocks/snapshots", {"symbols": ",".join(cands), "feed": "iex"}
+        ALPACA_DATA_BASE_URL, "/v2/stocks/snapshots", {"symbols": ",".join(cands), "feed": feed}
     )
     data["snapshots"] = snaps
     data["daily"] = {
@@ -217,7 +241,7 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
             {
                 "symbols": ",".join(cands),
                 "timeframe": "1Day",
-                "feed": "iex",
+                "feed": feed,
                 "adjustment": "all",
                 "limit": 10000,
                 "start": (now - timedelta(days=45)).strftime("%Y-%m-%d"),
