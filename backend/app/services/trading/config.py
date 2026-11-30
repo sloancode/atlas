@@ -88,8 +88,8 @@ class BotConfig:
     # least this much dollar volume over the last 24 closed hourly bars (Alpaca's own venue),
     # most liquid first, at most crypto_max_pairs. Falls back to crypto_pairs above on error.
     crypto_discover: bool = True
-    crypto_min_24h_dollar_volume: float = 250_000.0
-    crypto_max_pairs: int = 30
+    crypto_min_24h_dollar_volume: float = 1_000_000.0
+    crypto_max_pairs: int = 20
 
 
 DEFAULT = BotConfig()

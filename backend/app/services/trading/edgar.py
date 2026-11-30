@@ -30,9 +30,9 @@ MIN_GAP_S = 0.15  # <= ~7 requests/second, under the SEC's 10/s
 TICKER_CACHE_TTL = timedelta(days=1)
 
 # 8-K item -> score. Negative items are unambiguous; nothing on the list is reliably positive.
+# 3.01 (delisting notice / listing transfer) is left out: it is often just a move between exchanges.
 ITEM_SCORES = {
     "1.03": -2,  # Bankruptcy or receivership
-    "3.01": -1,  # Delisting notice or listing transfer (often a move between exchanges)
     "4.02": -2,  # Non-reliance on previously issued financial statements
     "2.06": -1,  # Material impairments
     "3.02": -1,  # Unregistered sales of equity (dilution)
