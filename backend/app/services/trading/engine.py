@@ -327,10 +327,16 @@ def crypto_universe(
         key=lambda p: dollar_volume_24h(bars.get(p, []), now),
         reverse=True,
     )[: cfg.crypto_max_pairs]
-    pairs = tuple(dict.fromkeys([*liquid, *held_pairs(found)]))
+    # The fixed core list always stays in: Alpaca's own crypto venue is thin, so few coins pass
+    # the floor, and discovery should add coins, never shrink the list the bot already trades.
+    core = [p for p in cfg.crypto_pairs if p in found]
+    pairs = tuple(dict.fromkeys([*liquid, *core, *held_pairs(found)]))
     if not pairs:
         return fallback("fixed list (no pair passed the liquidity floor)")
-    note = f"{len(liquid)} of {len(found)} tradable USD pairs passed the liquidity floor"
+    note = (
+        f"{len(liquid)} of {len(found)} tradable USD pairs passed the liquidity floor; "
+        f"{len(pairs)} traded with the core list"
+    )
     return pairs, {p: bars.get(p, []) for p in pairs}, note
 
 

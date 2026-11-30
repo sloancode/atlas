@@ -208,7 +208,8 @@ acts on them.
   New sources (X later) plug into `collect_news()` in engine.py with the same shape.
 - **Crypto:** tradable USD pairs from Alpaca's asset list, kept if they did at least
   `crypto_min_24h_dollar_volume` ($1M) over the last 24 closed hours, most liquid first, at
-  most `crypto_max_pairs` (20). Coins already held are always kept. Falls back to the fixed 12
+  most `crypto_max_pairs` (20), added to the fixed core list of 12, which always stays in
+  (Alpaca's own venue is thin, so few coins pass). Coins already held are always kept. Falls back to the fixed 12
   pairs if the asset list can't be read. Only closed hourly bars are used for signals.
 - **Data feed:** `ALPACA_DATA_FEED` = `iex` (free, default), `sip` (Algo Trader Plus) or
   `delayed_sip`. If you switch to `sip`, raise the dollar-volume floors: they assume IEX volume.

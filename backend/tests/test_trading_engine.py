@@ -252,14 +252,17 @@ def test_crypto_universe_discovers_liquid_pairs_and_keeps_holdings():
         "DOGE/USD": _bars(0.1, 1_000),  # thin, but held
     }
     route = respx.get(f"{D}/v1beta3/crypto/us/bars").respond(json={"bars": bars})
-    cfg = engine.DEFAULT.__class__(crypto_max_pairs=5)
+    cfg = engine.DEFAULT.__class__(crypto_max_pairs=5, crypto_pairs=())
     pairs, got, note = engine.crypto_universe(engine.PaperBroker("PK", "S"), NOW, cfg, ["DOGEUSD"])
     assert pairs == ("BTC/USD", "ETH/USD", "DOGE/USD")  # most liquid first, holding kept
     assert set(got) == set(pairs) and "2 of 4" in note
     assert "ETH/BTC" not in route.calls[0].request.url.params["symbols"]
-    cfg1 = engine.DEFAULT.__class__(crypto_max_pairs=1)
+    cfg1 = engine.DEFAULT.__class__(crypto_max_pairs=1, crypto_pairs=())
     pairs, _, _ = engine.crypto_universe(engine.PaperBroker("PK", "S"), NOW, cfg1, [])
     assert pairs == ("BTC/USD",)
+    core = engine.DEFAULT.__class__(crypto_max_pairs=1, crypto_pairs=("ETH/USD", "SOL/USD"))
+    pairs, _, _ = engine.crypto_universe(engine.PaperBroker("PK", "S"), NOW, core, [])
+    assert pairs == ("BTC/USD", "ETH/USD")  # thin core coins stay in; unlisted SOL is dropped
 
 
 @respx.mock
