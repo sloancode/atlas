@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
-from app.services.trading import edgar, rss
+from app.services.trading import analyst, edgar, rss
 from app.services.trading.cli import state_from_responses
 from app.services.trading.config import DEFAULT, BotConfig
 from app.services.trading.news import score_articles
@@ -380,6 +380,7 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     clock = b.get(ALPACA_PAPER_BASE_URL, "/v2/clock")
     feed = data_feed()
     news, data["news"], data["news_sources"] = collect_news(b, now)
+    data["articles"] = news
     held_crypto = [p["symbol"] for p in data["positions"] if p.get("asset_class") == "crypto"]
     pairs, bars, data["crypto_universe"] = crypto_universe(b, now, cfg, held_crypto)
     data["crypto_pairs"] = pairs
@@ -508,6 +509,23 @@ def execute(b: PaperBroker, actions: list[Action]) -> list[dict]:
 # ---------- one run ----------
 
 
+def check_with_analyst(plan, data: dict, state, now: datetime, prev):
+    """First round with new entries: Claude reviews them (analyst.py). Later rounds reuse that
+    answer; entries it never saw are held back for the next run so nothing skips review."""
+    entries = [a for a in plan.actions if a.action in analyst.ENTRY_ACTIONS]
+    if not entries:
+        return prev
+    if prev is None:
+        prev = analyst.review(plan.actions, data, state, now)
+    elif prev.status.startswith("reviewed"):
+        unseen = [a for a in entries if a.symbol not in prev.decisions]
+        for a in unseen:
+            plan.skipped.append({"symbol": a.symbol, "reason": "analyst reviews it next run"})
+        plan.actions = [a for a in plan.actions if a not in unseen]
+    plan.actions = analyst.apply(plan.actions, prev, plan.skipped)
+    return prev
+
+
 def run(
     b: PaperBroker,
     *,
@@ -531,6 +549,7 @@ def run(
         "feed_headlines": data.get("feed_headlines", [])[:40],
         "rounds": [],
     }
+    review: analyst.Review | None = None
     for rnd in range(MAX_ROUNDS):
         state, skipped = state_from_responses(
             account=data["account"],
@@ -549,6 +568,16 @@ def run(
         )
         plan = make_plan(state, cfg)
         plan.skipped.extend(skipped)
+        if not dry_run:
+            review = check_with_analyst(plan, data, state, now, review)
+            if review is not None and review.decisions:
+                report["analyst"] = {
+                    "status": review.status,
+                    "market_note": review.market_note,
+                    "decisions": review.decisions,
+                }
+            elif review is not None:
+                report["analyst"] = {"status": review.status}
         entry = {"summary": plan.summary, "actions": plan.to_dict()["actions"]}
         if rnd == 0:
             entry["skipped"] = plan.skipped

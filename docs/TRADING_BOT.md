@@ -221,6 +221,29 @@ its own 10%/30% limits. Nothing here can go above the owner-approved limits. The
 shows each strategy under `summary.strategies`, and the weekly scorecard reports them by kind.
 Turn a strategy off with `dip_buy` / `fade_short` in `config.py`.
 
+## AI analyst (2026-11-30, `analyst.py`)
+
+With the repository secret `ANTHROPIC_API_KEY` set, Claude reviews every new trade the rules
+propose, once per run and only on runs that propose one. It gets each trade's chart numbers
+(today's prices, last 20 daily or 24 hourly closes), the headlines behind it, the strategy's
+record and the account's positions, and answers per trade: **approve**, **shrink** (size
+×0.1–0.9) or **reject**, with a one-line reason. It can only shrink or drop trades: it can't add
+or enlarge one, or touch stops and exits. A rejected symbol isn't proposed to it again for 30
+minutes. The report shows its answers under `analyst` (with a short market note), and each
+order's reason says what it decided.
+
+Cost control (owner's budget: $30/month Anthropic limit, 2026-11-30):
+
+- routine checks use Claude Haiku 5.5 (about $0.002 each); a trade worth 10%+ of equity goes to
+  Claude Sonnet 5.5 (about $0.03). Change with `ATLAS_ANALYST_MODEL`, `ATLAS_ANALYST_BIG_MODEL`
+  and `ATLAS_ANALYST_BIG_PCT`;
+- an in-code cap, `ATLAS_ANALYST_MONTHLY_USD` (default $20), counts every call's cost; when it
+  is reached the bot trades on the rules alone until the next month. The month's spend is kept
+  between runs in the workflow cache ("bot memory"); if that cache is lost the count restarts,
+  so keep the monthly limit in the Anthropic console as the backstop;
+- any problem (no key, API error, declined, odd answer) means the rules decide alone, exactly
+  as before. Dry runs never call Claude.
+
 ## Data sources and coverage (2026-11-29)
 
 - **Stocks scanned per run:** up to 100. Symbols with scored news go first, then Alpaca's 50
