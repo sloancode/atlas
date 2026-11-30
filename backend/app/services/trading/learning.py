@@ -45,6 +45,8 @@ class Trade:
     ret_pct: float
     opened_at: str
     closed_at: str
+    qty: float = 0.0  # shares / coins entered
+    exit_how: str = ""  # stop-loss | take-profit | bot exit | other (from the closing fill)
 
 
 @dataclass
@@ -68,6 +70,18 @@ def kind_of(client_order_id: str | None, prefix: str = "atlasn") -> str | None:
 
 def _norm(sym: str) -> str:
     return sym.replace("/", "")
+
+
+def exit_how(order: dict) -> str:
+    """How a closing fill happened, from its order type (bracket legs are stop / limit)."""
+    typ = str(order.get("type") or order.get("order_type") or "").lower()
+    if typ in ("stop", "stop_limit", "trailing_stop"):
+        return "stop-loss"
+    if typ == "limit":
+        return "take-profit"
+    if "-exit-" in str(order.get("client_order_id") or ""):
+        return "bot exit"
+    return "other"
 
 
 def trades_from_orders(orders: list[dict], prefix: str = "atlasn") -> list[Trade]:
@@ -127,6 +141,8 @@ def trades_from_orders(orders: list[dict], prefix: str = "atlasn") -> list[Trade
                     round(ret, 3),
                     str(t["opened_at"]),
                     str(o["filled_at"]),
+                    round(t["entry_qty"], 6),
+                    exit_how(o),
                 )
             )
             del open_[sym]

@@ -1,0 +1,68 @@
+# Backtest: replay past prices + news through the CURRENT strategy with fees and slippage.
+# Read-only (market data only; it never places an order). Uses the same Alpaca PAPER keys.
+# Run it: GitHub -> Actions -> "Backtest" -> Run workflow. It also runs on every pull request
+# that changes the strategy, so each change shows its effect before it goes live.
+# The report is on the run's Summary page; trades.csv / report.json are in the artifact.
+name: Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Calendar days to replay (ending yesterday)"
+        default: "60"
+      step:
+        description: "Minutes between decisions (5 = like the live bot)"
+        default: "5"
+  pull_request:
+    paths:
+      - "backend/app/services/trading/**"
+      - ".github/workflows/backtest.yml"
+
+concurrency:
+  group: backtest-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    # Pull requests from forks get no secrets; skip them.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        run: uv sync --frozen --no-dev
+      - name: Backtest
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ vars.ALPACA_DATA_FEED }}
+          DAYS: ${{ inputs.days || '60' }}
+          STEP: ${{ inputs.step || '5' }}
+        run: |
+          if [ -z "$ALPACA_API_KEY_ID" ]; then
+            echo "No Alpaca keys in the repository secrets; nothing to do."
+            exit 0
+          fi
+          uv run --no-dev python -m app.services.trading.backtest \
+            --days "$DAYS" --step "$STEP" --out backtest-out --save-data backtest-out/data.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backtest-report
+          path: |
+            backend/backtest-out/report.md
+            backend/backtest-out/report.json
+            backend/backtest-out/trades.csv
+          if-no-files-found: ignore

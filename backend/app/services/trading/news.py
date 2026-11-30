@@ -110,8 +110,11 @@ def score_text(text: str) -> int:
     return max(-2, min(2, score))
 
 
-def score_articles(articles: list[dict]) -> dict[str, dict]:
-    """{SYMBOL: {"score": -2..2, "why": headline}} for symbols with a non-zero score."""
+def score_articles(articles: list[dict], cache: dict | None = None) -> dict[str, dict]:
+    """{SYMBOL: {"score": -2..2, "why": headline}} for symbols with a non-zero score.
+
+    `cache` (optional, keyed by article id) lets the backtester score each article once.
+    """
     totals: dict[str, int] = {}
     why: dict[str, tuple[int, str]] = {}
     for a in articles:
@@ -119,7 +122,13 @@ def score_articles(articles: list[dict]) -> dict[str, dict]:
         if not symbols or len(symbols) > 3:
             continue
         headline = str(a.get("headline") or "")
-        s = score_text(f"{headline}. {a.get('summary') or ''}")
+        key = a.get("id")
+        if cache is not None and key is not None and key in cache:
+            s = cache[key]
+        else:
+            s = score_text(f"{headline}. {a.get('summary') or ''}")
+            if cache is not None and key is not None:
+                cache[key] = s
         if s == 0:
             continue
         for sym in symbols:
