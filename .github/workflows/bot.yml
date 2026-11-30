@@ -57,3 +57,16 @@ jobs:
             exit 0
           fi
           uv run --no-dev python -m app.services.trading.engine --paper ${{ inputs.dry_run && '--dry-run' || '' }}
+      # Read-only: the paper account's trade log + scorecard (win rate, avg win vs loss, drawdown,
+      # vs holding SPY) on this run's Summary page. Never affects trading; failures are ignored.
+      - name: Scorecard
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ vars.ALPACA_DATA_FEED }}
+        run: |
+          if [ -z "$ALPACA_API_KEY_ID" ]; then exit 0; fi
+          uv run --no-dev python -m app.services.trading.scorecard --paper > /dev/null

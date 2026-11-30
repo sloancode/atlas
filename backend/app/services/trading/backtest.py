@@ -1,0 +1,906 @@
+"""Backtester: replay past prices and news through the CURRENT strategy, with costs.
+
+It calls the real planner (planner.make_plan, crypto.plan_crypto, learning.py) on a simulated
+paper account, so whatever the live bot would have decided is what gets tested. Nothing here
+places an order; it only reads Alpaca market data (and checks the keys are PAPER keys).
+
+    cd backend && ALPACA_API_KEY_ID=... ALPACA_API_SECRET_KEY=... \\
+        uv run python -m app.services.trading.backtest --days 60 --out backtest-out
+
+GitHub: Actions -> "Backtest" -> Run workflow (also runs on pull requests that change the
+strategy). The report shows on the run's Summary page; the trade log and equity curve are
+attached as an artifact.
+
+How the replay works
+  Clock       a decision every --step minutes (default 5, like the live runner) while the stock
+              market is open, and at the top of every hour around the clock for crypto.
+  Data        5-minute stock bars (regular session) build each decision's "snapshot" (last price,
+              open, VWAP, volume so far); prior daily bars feed the 20-day high/low and ATR;
+              hourly crypto bars; Alpaca news from the last 60 minutes, scored by news.py.
+  Universe    live, the bot scans most-actives, movers and news tickers. Past most-active lists
+              aren't available, so the replay uses a fixed list of liquid, often-active stocks
+              (DEFAULT_UNIVERSE) plus every stock that had scored news in the period.
+              Crypto uses the fixed config list (live discovery picks up to 20 pairs).
+  Fills       market orders fill at the OPEN of the next bar after the decision (not the price
+              the bot saw), plus slippage. Stops fill at the stop price, or at the open if the
+              price gapped through it, minus slippage; take-profits fill at their limit (or a
+              better open). If one bar touches both the stop and the target, the stop wins.
+  Costs       slippage per fill (default 5 bps stocks, 10 bps crypto) and fees from
+              scorecard.Costs (crypto 0.25% per side; stock FINRA TAF on sells).
+  Account     $100k start, margin like Alpaca paper; shorts assume easy to borrow when Alpaca
+              says so today (no borrow fees modeled). EDGAR filings are not replayed.
+
+Limits: a backtest is optimistic by nature (no missed GitHub runs, no partial fills, today's
+borrow list, a hand-picked universe). Treat a good result as "worth paper trading", never as
+proof; treat a bad result as a strong warning.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import os
+import sys
+import time as _time
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from app.services.trading.config import DEFAULT, BotConfig
+from app.services.trading.learning import learn, trades_from_orders
+from app.services.trading.news import score_articles
+from app.services.trading.planner import (
+    ET,
+    Action,
+    Asset,
+    ClosedOrder,
+    NewsScore,
+    OpenOrder,
+    Position,
+    Snapshot,
+    State,
+    make_plan,
+)
+from app.services.trading.scorecard import Costs, build, to_markdown
+
+# Liquid stocks and ETFs that regularly show up in Alpaca's most-active / movers lists.
+DEFAULT_UNIVERSE = (
+    "SPY QQQ IWM TQQQ SQQQ SOXL SOXS TSLA NVDA AAPL AMD AMZN MSFT META GOOGL NFLX AVGO MU INTC "
+    "SMCI ARM TSM ORCL CRM PLTR SOFI HOOD COIN MSTR MARA RIOT UBER SHOP SNAP RIVN LCID NIO BABA "
+    "F GM AAL CCL BAC JPM WFC C T PFE XOM CVX WMT DIS BA GME AMC RKLB IONQ OPEN"
+).split()
+SESSION_OPEN, SESSION_CLOSE = (9, 30), (16, 0)
+BAR = timedelta(minutes=5)
+HOUR = timedelta(hours=1)
+NEWS_LOOKBACK = timedelta(minutes=60)
+HISTORY_DAYS = 60  # closed orders the planner sees (like engine.closed_orders)
+
+
+def _dt(v) -> datetime:
+    return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+
+
+# ---------- data ----------
+
+
+def fetch_data(
+    b,
+    start: datetime,
+    end: datetime,
+    *,
+    cfg: BotConfig = DEFAULT,
+    universe: list[str] | None = None,
+    news_symbols: int = 150,
+    stocks: bool = True,
+    crypto: bool = True,
+    feed: str = "iex",
+    log=lambda m: print(m, file=sys.stderr),
+) -> dict:
+    """Download everything a replay needs from Alpaca (market data host only)."""
+    from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
+    from app.services.trading.engine import _stock_like
+
+    b.account()  # refuses non-paper keys
+
+    def pages(path: str, params: dict, key: str, max_pages: int = 2000) -> Any:
+        params, out_d, out_l = dict(params), {}, []
+        for _ in range(max_pages):
+            data = b.get(ALPACA_DATA_BASE_URL, path, params)
+            rows = data.get(key) or ({} if key == "bars" else [])
+            if isinstance(rows, dict):
+                for s, r in rows.items():
+                    out_d.setdefault(s, []).extend(r)
+            else:
+                out_l.extend(rows)
+            if not data.get("next_page_token"):
+                break
+            params["page_token"] = data["next_page_token"]
+            _time.sleep(0.3)  # stay under the free plan's 200 requests/minute
+        return out_d if key == "bars" else out_l
+
+    data: dict[str, Any] = {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "feed": feed,
+        "intraday": {},
+        "daily": {},
+        "crypto": {},
+        "news": [],
+        "assets": {},
+    }
+    log("news ...")
+    news = pages(
+        "/v1beta1/news",
+        {
+            "start": (start - NEWS_LOOKBACK).isoformat(),
+            "end": end.isoformat(),
+            "limit": 50,
+            "sort": "asc",
+        },
+        "news",
+    )
+    data["news"] = [
+        {k: a.get(k) for k in ("id", "created_at", "symbols", "headline", "summary")} for a in news
+    ]
+    log(f"  {len(news)} articles")
+    if stocks:
+        counts: dict[str, int] = {}
+        cache: dict = {}
+        for a in data["news"]:
+            for sym in score_articles([a], cache):
+                if _stock_like(sym):
+                    counts[sym] = counts.get(sym, 0) + 1
+        top_news = sorted(counts, key=lambda s: -counts[s])[:news_symbols]
+        syms = list(dict.fromkeys([*(universe or DEFAULT_UNIVERSE), *top_news]))
+        log(f"stocks: {len(syms)} symbols ({len(top_news)} from news)")
+        for i in range(0, len(syms), 20):
+            chunk = ",".join(syms[i : i + 20])
+            data["daily"].update(
+                pages(
+                    "/v2/stocks/bars",
+                    {
+                        "symbols": chunk,
+                        "timeframe": "1Day",
+                        "feed": feed,
+                        "adjustment": "all",
+                        "limit": 10000,
+                        "start": (start - timedelta(days=70)).strftime("%Y-%m-%d"),
+                        "end": end.isoformat(),
+                    },
+                    "bars",
+                )
+            )
+            raw = pages(
+                "/v2/stocks/bars",
+                {
+                    "symbols": chunk,
+                    "timeframe": "5Min",
+                    "feed": feed,
+                    "adjustment": "all",
+                    "limit": 10000,
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                },
+                "bars",
+            )
+            for s, rows in raw.items():
+                data["intraday"][s] = [r for r in rows if _in_session(_dt(r["t"]))]
+            log(f"  bars {min(i + 20, len(syms))}/{len(syms)}")
+        try:
+            assets = b.get(
+                ALPACA_PAPER_BASE_URL,
+                "/v2/assets",
+                {"status": "active", "asset_class": "us_equity"},
+            )
+            want = set(syms)
+            data["assets"] = {
+                a["symbol"]: {
+                    "tradable": a.get("tradable", True),
+                    "shortable": a.get("shortable", False),
+                    "easy_to_borrow": a.get("easy_to_borrow", False),
+                }
+                for a in assets
+                if a.get("symbol") in want
+            }
+        except Exception as exc:  # noqa: BLE001 - borrow info is optional
+            log(f"  assets skipped: {exc}")
+    if crypto:
+        log("crypto ...")
+        for pair in cfg.crypto_pairs:
+            data["crypto"].update(
+                pages(
+                    "/v1beta3/crypto/us/bars",
+                    {
+                        "symbols": pair,
+                        "timeframe": "1Hour",
+                        "start": (start - timedelta(days=5)).isoformat(),
+                        "end": end.isoformat(),
+                        "limit": 10000,
+                    },
+                    "bars",
+                )
+            )
+    return data
+
+
+def _in_session(t: datetime) -> bool:
+    et = t.astimezone(ET)
+    hm = (et.hour, et.minute)
+    return et.weekday() < 5 and SESSION_OPEN <= hm < SESSION_CLOSE
+
+
+# ---------- simulated account ----------
+
+
+@dataclass
+class SimOrder:
+    id: str
+    symbol: str
+    side: str  # buy | sell
+    type: str  # market | stop | limit | stop_limit
+    qty: float
+    placed_at: datetime
+    crypto: bool
+    client_order_id: str
+    stop_price: float | None = None
+    limit_price: float | None = None
+    bracket: tuple[float, float] | None = None  # (take_profit, stop_loss) for entries
+    oco: str | None = None  # siblings cancel each other
+    closing: bool = False  # may only reduce a position
+
+
+@dataclass
+class SimPos:
+    qty: float  # signed
+    avg: float
+    crypto: bool
+
+
+@dataclass
+class Sim:
+    cash: float
+    stock_slip: float  # fraction
+    crypto_slip: float
+    costs: Costs
+    pos: dict[str, SimPos] = field(default_factory=dict)
+    orders: dict[str, SimOrder] = field(default_factory=dict)
+    fills: list[dict] = field(default_factory=list)  # Alpaca-shaped closed orders
+    marks: dict[str, float] = field(default_factory=dict)
+    fees: float = 0.0
+    _n: int = 0
+    version: int = 0  # bumps on every fill (to cache the learning step)
+
+    def new_id(self) -> str:
+        self._n += 1
+        return f"sim{self._n}"
+
+    def equity(self) -> float:
+        return self.cash + sum(p.qty * self.marks.get(s, p.avg) for s, p in self.pos.items())
+
+    def place(self, a: Action, now: datetime) -> None:
+        crypto = a.action.startswith("crypto")
+        if a.action == "cancel":
+            self.cancel(a.order_id)
+            return
+        if a.action in ("buy", "short"):
+            o = SimOrder(
+                self.new_id(),
+                a.symbol,
+                a.side,
+                "market",
+                float(a.qty),
+                now,
+                False,
+                a.client_order_id,
+                bracket=(a.take_profit_limit_price, a.stop_loss_stop_price),
+            )
+            self.orders[o.id] = o
+        elif a.action in ("sell", "cover", "crypto_sell"):
+            o = SimOrder(
+                self.new_id(),
+                a.symbol,
+                a.side,
+                "market",
+                float(a.qty),
+                now,
+                crypto,
+                a.client_order_id,
+                closing=True,
+            )
+            self.orders[o.id] = o
+        elif a.action == "crypto_buy":
+            o = SimOrder(
+                self.new_id(),
+                a.symbol,
+                "buy",
+                "market",
+                float(a.qty),
+                now,
+                True,
+                a.client_order_id,
+            )
+            self.orders[o.id] = o
+        elif a.action == "stop":
+            self._oco(
+                a.symbol,
+                a.side,
+                float(a.qty),
+                a.take_profit_limit_price,
+                a.stop_loss_stop_price,
+                now,
+                False,
+            )
+        elif a.action == "crypto_stop":
+            o = SimOrder(
+                self.new_id(),
+                a.symbol,
+                "sell",
+                "stop_limit",
+                float(a.qty),
+                now,
+                True,
+                a.client_order_id,
+                stop_price=a.stop_price,
+                limit_price=a.limit_price,
+                closing=True,
+            )
+            self.orders[o.id] = o
+
+    def _oco(self, sym, side, qty, tp, sl, now, crypto) -> None:
+        group = self.new_id()
+        for typ, kw in (("limit", {"limit_price": tp}), ("stop", {"stop_price": sl})):
+            o = SimOrder(
+                self.new_id(),
+                sym,
+                side,
+                typ,
+                qty,
+                now,
+                crypto,
+                f"leg-{group}-{typ}",
+                oco=group,
+                closing=True,
+                **kw,
+            )
+            self.orders[o.id] = o
+
+    def cancel(self, order_id: str | None) -> None:
+        o = self.orders.pop(order_id or "", None)
+        if o and o.oco:
+            for k in [k for k, x in self.orders.items() if x.oco == o.oco]:
+                del self.orders[k]
+
+    def _fill(self, o: SimOrder, price: float, at: datetime) -> None:
+        p = self.pos.get(o.symbol)
+        qty = o.qty
+        if o.closing:
+            held = abs(p.qty) if p else 0.0
+            if held <= 0 or (p.qty > 0) != (o.side == "sell"):
+                self.cancel(o.id)  # nothing to close (Alpaca would reject it)
+                return
+            qty = min(qty, held)
+        signed = qty if o.side == "buy" else -qty
+        notional = qty * price
+        fee = 0.0
+        if o.crypto:
+            fee = notional * self.costs.crypto_fee_pct / 100
+        elif o.side == "sell":
+            fee = min(qty * self.costs.stock_taf_per_share, self.costs.stock_taf_cap)
+            fee += notional * self.costs.stock_sec_fee_pct / 100
+        self.cash -= signed * price + fee
+        self.fees += fee
+        if p is None or p.qty == 0:
+            self.pos[o.symbol] = SimPos(signed, price, o.crypto)
+        elif (p.qty > 0) == (signed > 0):
+            new = p.qty + signed
+            p.avg = (p.avg * abs(p.qty) + price * qty) / abs(new)
+            p.qty = new
+        else:
+            p.qty += signed
+            if abs(p.qty) < 1e-9:
+                del self.pos[o.symbol]
+        self.marks.setdefault(o.symbol, price)
+        self.orders.pop(o.id, None)
+        if o.oco:
+            for k in [k for k, x in self.orders.items() if x.oco == o.oco]:
+                del self.orders[k]
+        self.fills.append(
+            {
+                "symbol": o.symbol,
+                "side": o.side,
+                "type": o.type,
+                "filled_qty": str(qty),
+                "filled_avg_price": str(price),
+                "filled_at": at.isoformat(),
+                "client_order_id": o.client_order_id,
+            }
+        )
+        self.version += 1
+        if o.bracket:
+            tp, sl = o.bracket
+            self._oco(o.symbol, "sell" if o.side == "buy" else "buy", qty, tp, sl, at, False)
+
+    def on_bar(
+        self, sym: str, bar_start: datetime, o_: float, h: float, l_: float, c: float, crypto: bool
+    ) -> None:
+        """Fill what this bar would have filled: queued market orders at the open, then stops
+        (checked before targets) and take-profits on the bar's range."""
+        slip = self.crypto_slip if crypto else self.stock_slip
+        mine = [o for o in self.orders.values() if o.symbol == sym and o.placed_at <= bar_start]
+        for o in [o for o in mine if o.type == "market"]:
+            px = o_ * (1 + slip) if o.side == "buy" else o_ * (1 - slip)
+            self._fill(o, px, bar_start)
+        for typ in ("stop", "stop_limit", "limit"):
+            for o in [
+                x
+                for x in self.orders.values()
+                if x.symbol == sym
+                and x.type == typ
+                and x.placed_at <= bar_start + (HOUR if crypto else BAR)
+            ]:
+                if o.id not in self.orders:
+                    continue  # an OCO sibling already filled on this bar
+                if typ in ("stop", "stop_limit"):
+                    if o.side == "sell" and l_ <= o.stop_price:
+                        self._fill(o, min(o.stop_price, o_) * (1 - slip), bar_start)
+                    elif o.side == "buy" and h >= o.stop_price:
+                        self._fill(o, max(o.stop_price, o_) * (1 + slip), bar_start)
+                else:
+                    if o.side == "sell" and h >= o.limit_price:
+                        self._fill(o, max(o.limit_price, o_), bar_start)
+                    elif o.side == "buy" and l_ <= o.limit_price:
+                        self._fill(o, min(o.limit_price, o_), bar_start)
+        self.marks[sym] = c
+
+
+# ---------- prepared market data ----------
+
+
+class Market:
+    def __init__(self, data: dict):
+        self.days: dict[str, dict[date, dict]] = {}  # sym -> day -> arrays
+        self.bar_at: dict[str, dict[datetime, tuple]] = {}
+        for sym, rows in (data.get("intraday") or {}).items():
+            per: dict[date, list] = {}
+            idx: dict[datetime, tuple] = {}
+            for r in sorted(rows, key=lambda r: r["t"]):
+                t = _dt(r["t"])
+                bar = (
+                    t,
+                    float(r["o"]),
+                    float(r["h"]),
+                    float(r["l"]),
+                    float(r["c"]),
+                    float(r.get("v") or 0),
+                    float(r.get("vw") or r["c"]),
+                )
+                per.setdefault(t.astimezone(ET).date(), []).append(bar)
+                idx[t] = bar
+            self.bar_at[sym] = idx
+            self.days[sym] = {}
+            for d, bars in per.items():
+                cum_v, cum_pv, tv = [], [], 0.0
+                pv = 0.0
+                for b in bars:
+                    tv += b[5]
+                    pv += b[5] * b[6]
+                    cum_v.append(tv)
+                    cum_pv.append(pv)
+                self.days[sym][d] = {
+                    "ends": [b[0] + BAR for b in bars],
+                    "bars": bars,
+                    "cum_v": cum_v,
+                    "cum_pv": cum_pv,
+                }
+        self.daily: dict[str, pd.DataFrame] = {}
+        for sym, rows in (data.get("daily") or {}).items():
+            rows = sorted(rows, key=lambda r: r["t"])
+            if rows:
+                self.daily[sym] = pd.DataFrame(
+                    {
+                        "open": [float(r["o"]) for r in rows],
+                        "high": [float(r["h"]) for r in rows],
+                        "low": [float(r["l"]) for r in rows],
+                        "close": [float(r["c"]) for r in rows],
+                        "volume": [float(r["v"]) for r in rows],
+                    },
+                    index=[_dt(r["t"]).astimezone(ET).date() for r in rows],
+                )
+        self.crypto: dict[str, pd.DataFrame] = {}
+        self.crypto_at: dict[str, dict[datetime, tuple]] = {}
+        for pair, rows in (data.get("crypto") or {}).items():
+            rows = sorted(rows, key=lambda r: r["t"])
+            if not rows:
+                continue
+            ts = [_dt(r["t"]) for r in rows]
+            df = pd.DataFrame(
+                {
+                    k: [float(r[c]) for r in rows]
+                    for k, c in (("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"))
+                },
+                index=[r["t"] for r in rows],
+            )
+            self.crypto[pair] = df
+            self.crypto_at[pair] = {
+                t: (float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"]))
+                for t, r in zip(ts, rows, strict=True)
+            }
+            df.attrs["ends"] = [t + HOUR for t in ts]
+        self.assets = {
+            s: Asset(
+                bool(a.get("tradable", True)),
+                bool(a.get("shortable", False)),
+                bool(a.get("easy_to_borrow", False)),
+            )
+            for s, a in (data.get("assets") or {}).items()
+        }
+        news = sorted(data.get("news") or [], key=lambda a: str(a.get("created_at")))
+        self.news = news
+        self.news_t = [_dt(a["created_at"]) for a in news]
+        self.news_cache: dict = {}
+        self.trading_days = sorted({d for s in self.days.values() for d in s})
+        self._daily_cache: dict[tuple[str, date], pd.DataFrame] = {}
+
+    def prior_daily(self, sym: str, d: date) -> pd.DataFrame | None:
+        key = (sym, d)
+        if key not in self._daily_cache:
+            df = self.daily.get(sym)
+            self._daily_cache[key] = None if df is None else df[df.index < d].tail(60)
+        return self._daily_cache[key]
+
+    def snapshot(self, sym: str, now: datetime) -> Snapshot | None:
+        d = now.astimezone(ET).date()
+        day = self.days.get(sym, {}).get(d)
+        if not day:
+            return None
+        i = bisect.bisect_right(day["ends"], now)
+        if i == 0:
+            return None
+        prior = self.prior_daily(sym, d)
+        if prior is None or prior.empty:
+            return None
+        bars = day["bars"]
+        v, pv = day["cum_v"][i - 1], day["cum_pv"][i - 1]
+        return Snapshot(
+            last=bars[i - 1][4],
+            prev_close=float(prior["close"].iloc[-1]),
+            open=bars[0][1],
+            vwap=pv / v if v > 0 else bars[i - 1][4],
+            volume=v,
+        )
+
+    def crypto_bars(self, now: datetime, keep: int = 120) -> dict[str, pd.DataFrame]:
+        out = {}
+        for pair, df in self.crypto.items():
+            i = bisect.bisect_right(df.attrs["ends"], now)
+            if i:
+                out[pair] = df.iloc[max(0, i - keep) : i]
+        return out
+
+    def news_scores(self, now: datetime) -> dict[str, NewsScore]:
+        lo = bisect.bisect_right(self.news_t, now - NEWS_LOOKBACK)
+        hi = bisect.bisect_right(self.news_t, now)
+        scored = score_articles(self.news[lo:hi], self.news_cache)
+        return {
+            s.upper(): NewsScore(v["score"], str(v.get("why", ""))[:120]) for s, v in scored.items()
+        }
+
+
+# ---------- the replay ----------
+
+
+def _session(now: datetime) -> bool:
+    et = now.astimezone(ET)
+    return et.weekday() < 5 and (9, 35) <= (et.hour, et.minute) < SESSION_CLOSE
+
+
+def run_backtest(
+    data: dict,
+    *,
+    cfg: BotConfig = DEFAULT,
+    step_minutes: int = 5,
+    start_equity: float = 100_000.0,
+    stock_slippage_bps: float = 5.0,
+    crypto_slippage_bps: float = 10.0,
+    costs: Costs = Costs(),
+    max_candidates: int = 100,
+    log=lambda m: print(m, file=sys.stderr),
+) -> dict:
+    from app.services.trading.engine import _stock_like
+
+    m = Market(data)
+    cfg = replace(cfg, crypto_pairs=tuple(p for p in cfg.crypto_pairs if p in m.crypto))
+    sim = Sim(start_equity, stock_slippage_bps / 1e4, crypto_slippage_bps / 1e4, costs)
+    start, end = _dt(data["start"]), _dt(data["end"])
+    t = start.replace(second=0, microsecond=0)
+    t -= timedelta(minutes=t.minute % 5)
+    trading_days = set(m.trading_days)
+    eq_hist: list[tuple[datetime, float]] = []  # daily closes (planner + scorecard)
+    curve: list[tuple[datetime, float]] = [(t, start_equity)]
+    last_equity = start_equity
+    learn_cache: tuple[int, Any] = (-1, None)
+    decisions = actions = 0
+    skipped_reasons: dict[str, int] = {}
+    closed_today: date | None = None
+    while t <= end:
+        et = t.astimezone(ET)
+        # 1) the bar that just closed fills / triggers resting orders
+        prev = t - BAR
+        for sym in {o.symbol for o in sim.orders.values() if not o.crypto} | {
+            s for s, p in sim.pos.items() if not p.crypto
+        }:
+            bar = m.bar_at.get(sym, {}).get(prev)
+            if bar:
+                sim.on_bar(sym, prev, bar[1], bar[2], bar[3], bar[4], crypto=False)
+        if t.minute == 0:
+            for pair in {o.symbol for o in sim.orders.values() if o.crypto} | {
+                s for s, p in sim.pos.items() if p.crypto
+            }:
+                bar = m.crypto_at.get(pair, {}).get(t - HOUR)
+                if bar:
+                    sim.on_bar(pair, t - HOUR, *bar, crypto=True)
+        # 2) end of a trading day: record the close (planner's daily loss cap / drawdown)
+        if (
+            (et.hour, et.minute) >= SESSION_CLOSE
+            and et.date() in trading_days
+            and (closed_today != et.date())
+        ):
+            closed_today = et.date()
+            last_equity = sim.equity()
+            eq_hist.append((t, last_equity))
+        if t.minute == 0:
+            curve.append((t, sim.equity()))
+        # 3) decide
+        stock_open = _session(t) and et.date() in trading_days
+        decide = (stock_open and et.minute % step_minutes == 0) or t.minute == 0
+        if decide and t >= start:
+            decisions += 1
+            news = m.news_scores(t)
+            snaps, daily = {}, {}
+            if stock_open:
+                held = [s for s, p in sim.pos.items() if not p.crypto]
+                news_syms = [s for s in news if _stock_like(s)]
+                cands = list(dict.fromkeys([*news_syms, *DEFAULT_UNIVERSE, *m.days]))
+                for sym in cands:
+                    if len(snaps) >= max_candidates and sym not in held:
+                        continue
+                    snap = m.snapshot(sym, t)
+                    if snap is None:
+                        continue
+                    if sym not in news_syms and sym not in held:  # engine.screen()
+                        prior = m.prior_daily(sym, et.date())
+                        dv = float(prior["volume"].iloc[-1] * prior["close"].iloc[-1])
+                        if (
+                            snap.last < cfg.screener_min_price
+                            or dv < cfg.screener_min_dollar_volume
+                        ):
+                            continue
+                    snaps[sym] = snap
+                    daily[sym] = m.prior_daily(sym, et.date())
+                for sym in held:
+                    if sym not in snaps:
+                        snap = m.snapshot(sym, t)
+                        if snap:
+                            snaps[sym], daily[sym] = snap, m.prior_daily(sym, et.date())
+            window = t - timedelta(days=HISTORY_DAYS)
+            recent_fills = [f for f in sim.fills if _dt(f["filled_at"]) >= window]
+            if learn_cache[0] != sim.version:
+                learn_cache = (
+                    sim.version,
+                    learn(recent_fills, cfg.order_prefix, cfg.learn_window, cfg.learn_min_trades),
+                )
+            size_mult, learning = learn_cache[1]
+            equity = sim.equity()
+            gross_stock = sum(
+                abs(p.qty) * sim.marks.get(s, p.avg) for s, p in sim.pos.items() if not p.crypto
+            )
+            longs = sum(p.qty * sim.marks.get(s, p.avg) for s, p in sim.pos.items() if p.qty > 0)
+            shorts = sum(-p.qty * sim.marks.get(s, p.avg) for s, p in sim.pos.items() if p.qty < 0)
+            st = State(
+                now=t,
+                equity=equity,
+                last_equity=last_equity,
+                buying_power=max(0.0, 2 * equity - gross_stock),
+                account_is_paper=True,
+                shorting_enabled=True,
+                positions=[
+                    Position(
+                        s,
+                        abs(p.qty),
+                        p.avg,
+                        sim.marks.get(s, p.avg),
+                        "long" if p.qty > 0 else "short",
+                        "crypto" if p.crypto else "us_equity",
+                    )
+                    for s, p in sim.pos.items()
+                ],
+                open_orders=[
+                    OpenOrder(
+                        o.id, o.symbol, o.side, o.type, o.qty, o.stop_price, o.client_order_id
+                    )
+                    for o in sim.orders.values()
+                ],
+                closed_orders=[
+                    ClosedOrder(f["symbol"], f["side"], _dt(f["filled_at"]), f["client_order_id"])
+                    for f in recent_fills
+                ],
+                equity_history=[e for d, e in eq_hist if d >= t - timedelta(days=92)],
+                snapshots=snaps,
+                daily=daily,
+                news=news,
+                assets=m.assets,
+                cash=max(0.0, equity - longs - shorts),
+                crypto_bars=m.crypto_bars(t),
+                size_mult=size_mult,
+                learning=learning,
+            )
+            plan = make_plan(st, cfg)
+            for a in plan.actions:
+                sim.place(a, t)
+            actions += len(plan.actions)
+            for s in plan.skipped:
+                r = str(s.get("reason", ""))
+                if "signal OK, but" in r:
+                    key = r.split("but", 1)[1].strip()
+                    skipped_reasons[key] = skipped_reasons.get(key, 0) + 1
+        t += BAR
+    curve.append((end, sim.equity()))
+    trades = trades_from_orders(sim.fills, cfg.order_prefix)
+    spy = []
+    if "SPY" in m.daily:
+        df = m.daily["SPY"]
+        s0, e0 = start.astimezone(ET).date(), end.astimezone(ET).date()
+        prior = df[df.index < s0]
+        if not prior.empty:
+            spy.append((start, float(prior["close"].iloc[-1])))
+        spy += [
+            (datetime.combine(d, datetime.min.time(), UTC), float(c))
+            for d, c in df["close"].items()
+            if s0 <= d <= e0
+        ]
+    card = build(trades, curve, spy, costs, log_rows=100_000)
+    card["backtest"] = {
+        "decisions": decisions,
+        "orders_planned": actions,
+        "fills": len(sim.fills),
+        "open_positions_at_end": {s: round(p.qty, 6) for s, p in sim.pos.items()},
+        "fees_charged": round(sim.fees, 2),
+        "stocks_with_data": len(m.days),
+        "crypto_pairs": list(cfg.crypto_pairs),
+        "news_articles": len(m.news),
+        "trading_days": len(m.trading_days),
+        "step_minutes": step_minutes,
+        "stock_slippage_bps": stock_slippage_bps,
+        "crypto_slippage_bps": crypto_slippage_bps,
+        "signals_blocked_by": dict(sorted(skipped_reasons.items(), key=lambda kv: -kv[1])[:8]),
+    }
+    card["equity_curve"] = [(d.isoformat(), round(e, 2)) for d, e in curve]
+    log(f"done: {decisions} decisions, {len(sim.fills)} fills, {len(trades)} trades")
+    return card
+
+
+def report_markdown(card: dict) -> str:
+    bt = card["backtest"]
+    md = to_markdown(card, "Backtest of the current strategy")
+    extra = [
+        "### Backtest details",
+        "",
+        f"- {bt['trading_days']} stock trading days, {bt['stocks_with_data']} stocks with data, "
+        f"crypto pairs: {', '.join(bt['crypto_pairs']) or 'none'}",
+        f"- {bt['news_articles']} news articles replayed; a decision every {bt['step_minutes']} "
+        "min in market hours, hourly for crypto",
+        f"- Slippage {bt['stock_slippage_bps']:g} bps stocks / {bt['crypto_slippage_bps']:g} bps "
+        f"crypto per fill; fees charged {_m(bt['fees_charged'])}",
+        f"- Still open at the end (not counted as trades): "
+        f"{', '.join(bt['open_positions_at_end']) or 'none'}",
+    ]
+    if bt["signals_blocked_by"]:
+        extra.append(
+            "- Signals the risk rules blocked: "
+            + "; ".join(f"{k} ({v}x)" for k, v in bt["signals_blocked_by"].items())
+        )
+    extra += [
+        "",
+        "Backtests are optimistic (hand-picked universe, every run on time, no partial fills). "
+        "A good result means 'worth paper trading', not 'proven'.",
+        "",
+    ]
+    return md + "\n" + "\n".join(extra)
+
+
+def _m(x: float) -> str:
+    return f"${x:,.2f}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Replay history through the current strategy")
+    ap.add_argument("--days", type=int, default=60, help="Calendar days to replay (to yesterday)")
+    ap.add_argument("--end", help="Last day to replay, YYYY-MM-DD (default: yesterday)")
+    ap.add_argument("--step", type=int, default=5, help="Minutes between decisions (5, 10, 15...)")
+    ap.add_argument("--stock-slippage-bps", type=float, default=5.0)
+    ap.add_argument("--crypto-slippage-bps", type=float, default=10.0)
+    ap.add_argument("--no-stocks", action="store_true")
+    ap.add_argument("--no-crypto", action="store_true")
+    ap.add_argument("--data", help="Use data saved earlier with --save-data (no download)")
+    ap.add_argument("--save-data", help="Save the downloaded data here (JSON)")
+    ap.add_argument("--out", default="backtest-out", help="Folder for report.md / report.json")
+    args = ap.parse_args(argv)
+    if args.step % 5 or args.step <= 0:
+        print("--step must be a multiple of 5 minutes")
+        return 2
+    if args.data:
+        data = json.loads(Path(args.data).read_text())
+    else:
+        from app.services.trading.engine import EngineError, PaperBroker, data_feed
+
+        last = (
+            date.fromisoformat(args.end)
+            if args.end
+            else (datetime.now(ET) - timedelta(days=1)).date()
+        )
+        end = datetime(last.year, last.month, last.day, 23, 59, tzinfo=ET).astimezone(UTC)
+        start = (end - timedelta(days=args.days)).replace(hour=0, minute=0)
+        try:
+            b = PaperBroker(
+                os.environ.get("ALPACA_API_KEY_ID", ""), os.environ.get("ALPACA_API_SECRET_KEY", "")
+            )
+            try:
+                data = fetch_data(
+                    b,
+                    start,
+                    end,
+                    stocks=not args.no_stocks,
+                    crypto=not args.no_crypto,
+                    feed=data_feed(),
+                )
+            finally:
+                b.close()
+        except EngineError as exc:
+            print(f"Backtest failed: {exc}")
+            return 2
+        if args.save_data:
+            Path(args.save_data).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.save_data).write_text(json.dumps(data))
+    card = run_backtest(
+        data,
+        step_minutes=args.step,
+        stock_slippage_bps=args.stock_slippage_bps,
+        crypto_slippage_bps=args.crypto_slippage_bps,
+    )
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    md = report_markdown(card)
+    (out / "report.md").write_text(md)
+    (out / "report.json").write_text(json.dumps(card, indent=2, default=str))
+    with (out / "trades.csv").open("w") as fh:
+        cols = [
+            "closed_at",
+            "opened_at",
+            "symbol",
+            "side",
+            "reason",
+            "qty",
+            "entry_price",
+            "exit_price",
+            "exit_how",
+            "fees",
+            "pnl",
+            "ret_pct",
+        ]
+        fh.write(",".join(cols) + "\n")
+        for r in card["trade_log"]:
+            fh.write(",".join(str(r.get(c, "")) for c in cols) + "\n")
+    print(md)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as fh:
+            fh.write(md + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

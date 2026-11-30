@@ -218,6 +218,24 @@ acts on them.
   recovers a little, until it makes a new high or you set `ATLAS_DRAWDOWN_RESET_DATE=YYYY-MM-DD`
   (days before that date are ignored). It looks at 3 months of daily equity.
 
+## Scorecard and backtest (2026-11-30)
+
+**Scorecard** (`scorecard.py`): after every bot run, GitHub Actions adds a read-only scorecard
+to the run's Summary page: every finished trade (entry, exit, size, the reason it traded = its
+signal kind, how it ended = stop-loss / take-profit / bot exit, estimated fees, P&L), plus win
+rate, average win vs average loss, profit factor, worst drop from a peak, a weekly table, and
+the account's return vs simply holding SPY over the same period. Fees are estimates (crypto
+0.25% per side; stocks only the tiny FINRA fee on sales). It never affects trading.
+
+**Backtest** (`backtest.py`): replays past prices and news through the *current* planner on a
+simulated $100k paper account and prints the same scorecard. Run it from GitHub -> Actions ->
+"Backtest" -> Run workflow (choose days and step); it also runs on any pull request that
+changes `backend/app/services/trading/`. Market orders fill at the next bar's open plus
+slippage (5 bps stocks, 10 bps crypto), stops fill at the stop or a worse gap open, and a bar
+that touches both stop and target counts as a stop. The stock universe is a fixed list of
+liquid names plus every stock with scored news (past most-active lists aren't available), and
+EDGAR isn't replayed, so treat good results as "worth paper trading", not proof.
+
 ## Risk limits (whole account, enforced in code)
 
 - ~1% of equity at risk per new trade (a gap through the stop can lose more)
@@ -238,8 +256,8 @@ scan, so they only come from the scheduled runs. The run log shows plans recorde
 
 ## Honest limitations
 
-- The rules are tested for correctness (`tests/test_trading_planner.py`), **not backtested**.
-  Trading more often and reacting to news does not by itself make money; most fast strategies
+- The rules are tested for correctness (`tests/test_trading_planner.py`). The backtester
+  (above) replays history, but it is optimistic by design. Trading more often and reacting to news does not by itself make money; most fast strategies
   trail simply holding SPY after costs. The paper account is where this gets measured.
 - Paper fills are optimistic (no queue, little slippage); real fills would be worse.
 - The news score is a quick read of headlines by Claude, not a trained model.
