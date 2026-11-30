@@ -24,8 +24,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from app.services.trading import strategies
 from app.services.trading.config import DEFAULT
-from app.services.trading.learning import learn
+from app.services.trading.learning import learn, trades_from_orders
 from app.services.trading.planner import (
     ET,
     Asset,
@@ -270,6 +271,10 @@ def state_from_responses(
     size_mult, learning = learn(
         closed_raw, DEFAULT.order_prefix, DEFAULT.learn_window, DEFAULT.learn_min_trades
     )
+    # Several strategies side by side: status, size and exposure budget each (strategies.py)
+    alloc = strategies.allocate(trades_from_orders(closed_raw, DEFAULT.order_prefix), DEFAULT, now)
+    size_mult = {k: a.mult for k, a in alloc.items()}
+    allocation = strategies.report(alloc)
     hist = history or {}
     equity_hist = _equity_history(hist, drawdown_reset)
     snaps, skipped = parse_snapshots(snapshots, today)
@@ -292,6 +297,7 @@ def state_from_responses(
         crypto_bars=parse_crypto_bars(crypto_bars, now),
         size_mult=size_mult,
         learning=learning,
+        allocation=allocation,
     )
     return state, skipped
 

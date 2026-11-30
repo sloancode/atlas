@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
-from app.services.trading import edgar
+from app.services.trading import analyst, edgar, rss
 from app.services.trading.cli import state_from_responses
 from app.services.trading.config import DEFAULT, BotConfig
 from app.services.trading.news import score_articles
@@ -251,6 +251,24 @@ def collect_news(b: PaperBroker, now: datetime, log=None) -> tuple[list[dict], d
     return articles, merge_scores(*scored), status
 
 
+def add_feed_news(
+    data: dict, alpaca_articles: list[dict], now: datetime, held: list[str], cands: list[str]
+) -> None:
+    """Ask the free per-ticker feeds (rss.py) about held stocks and the scanned candidates that
+    Alpaca had no scored news for, and add what they find to data["news"]. Never raises."""
+    want = [s for s in dict.fromkeys([*held, *cands]) if s not in data["news"]]
+    since = now - timedelta(minutes=NEWS_LOOKBACK_MINUTES)
+    seen = {str(a.get("headline") or "") for a in alpaca_articles}
+    try:
+        scores, status, headlines = rss.fetch_scores(want, since, seen)
+    except Exception as exc:  # noqa: BLE001 - optional source: a failure never stops the run
+        data["news_sources"]["rss"] = f"error, skipped: {exc}"
+        return
+    data["news_sources"].update(status)
+    data["feed_headlines"] = headlines
+    data["news"] = merge_scores(data["news"], scores)
+
+
 def _crypto_bars(b: PaperBroker, pairs, now: datetime) -> dict[str, list]:
     return b.paged(
         "/v1beta3/crypto/us/bars",
@@ -327,10 +345,16 @@ def crypto_universe(
         key=lambda p: dollar_volume_24h(bars.get(p, []), now),
         reverse=True,
     )[: cfg.crypto_max_pairs]
-    pairs = tuple(dict.fromkeys([*liquid, *held_pairs(found)]))
+    # The fixed core list always stays in: Alpaca's own crypto venue is thin, so few coins pass
+    # the floor, and discovery should add coins, never shrink the list the bot already trades.
+    core = [p for p in cfg.crypto_pairs if p in found]
+    pairs = tuple(dict.fromkeys([*liquid, *core, *held_pairs(found)]))
     if not pairs:
         return fallback("fixed list (no pair passed the liquidity floor)")
-    note = f"{len(liquid)} of {len(found)} tradable USD pairs passed the liquidity floor"
+    note = (
+        f"{len(liquid)} of {len(found)} tradable USD pairs passed the liquidity floor; "
+        f"{len(pairs)} traded with the core list"
+    )
     return pairs, {p: bars.get(p, []) for p in pairs}, note
 
 
@@ -362,6 +386,7 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     clock = b.get(ALPACA_PAPER_BASE_URL, "/v2/clock")
     feed = data_feed()
     news, data["news"], data["news_sources"] = collect_news(b, now)
+    data["articles"] = news
     held_crypto = [p["symbol"] for p in data["positions"] if p.get("asset_class") == "crypto"]
     pairs, bars, data["crypto_universe"] = crypto_universe(b, now, cfg, held_crypto)
     data["crypto_pairs"] = pairs
@@ -387,6 +412,7 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     snaps, data["screened_out"] = screen(snaps, set(news_syms) | set(held), cfg)
     cands = [c for c in cands if c in snaps]
     data["snapshots"] = snaps
+    add_feed_news(data, news, now, held, cands)
     if not cands:
         data["assets"] = []
         return data
@@ -489,6 +515,23 @@ def execute(b: PaperBroker, actions: list[Action]) -> list[dict]:
 # ---------- one run ----------
 
 
+def check_with_analyst(plan, data: dict, state, now: datetime, prev):
+    """First round with new entries: Claude reviews them (analyst.py). Later rounds reuse that
+    answer; entries it never saw are held back for the next run so nothing skips review."""
+    entries = [a for a in plan.actions if a.action in analyst.ENTRY_ACTIONS]
+    if not entries:
+        return prev
+    if prev is None:
+        prev = analyst.review(plan.actions, data, state, now)
+    elif prev.status.startswith("reviewed"):
+        unseen = [a for a in entries if a.symbol not in prev.decisions]
+        for a in unseen:
+            plan.skipped.append({"symbol": a.symbol, "reason": "analyst reviews it next run"})
+        plan.actions = [a for a in plan.actions if a not in unseen]
+    plan.actions = analyst.apply(plan.actions, prev, plan.skipped)
+    return prev
+
+
 def run(
     b: PaperBroker,
     *,
@@ -509,8 +552,10 @@ def run(
         "crypto_universe": data["crypto_universe"],
         "crypto_pairs": list(cfg.crypto_pairs),
         "screened_out": data.get("screened_out", []),
+        "feed_headlines": data.get("feed_headlines", [])[:40],
         "rounds": [],
     }
+    review: analyst.Review | None = None
     for rnd in range(MAX_ROUNDS):
         state, skipped = state_from_responses(
             account=data["account"],
@@ -529,6 +574,16 @@ def run(
         )
         plan = make_plan(state, cfg)
         plan.skipped.extend(skipped)
+        if not dry_run:
+            review = check_with_analyst(plan, data, state, now, review)
+            if review is not None and review.decisions:
+                report["analyst"] = {
+                    "status": review.status,
+                    "market_note": review.market_note,
+                    "decisions": review.decisions,
+                }
+            elif review is not None:
+                report["analyst"] = {"status": review.status}
         entry = {"summary": plan.summary, "actions": plan.to_dict()["actions"]}
         if rnd == 0:
             entry["skipped"] = plan.skipped

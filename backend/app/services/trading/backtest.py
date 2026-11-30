@@ -27,6 +27,9 @@ How the replay works
               better open). If one bar touches both the stop and the target, the stop wins.
   Costs       slippage per fill (default 5 bps stocks, 10 bps crypto) and fees from
               scorecard.Costs (crypto 0.25% per side; stock FINRA TAF on sells).
+  Strategies  all planner strategies, sized by strategies.allocate like the live run. NOT
+              replayed: the Claude analyst review (analyst.py), the free RSS feeds (rss.py)
+              and EDGAR, since their past answers can't be reproduced.
   Account     $100k start, margin like Alpaca paper; shorts assume easy to borrow when Alpaca
               says so today (no borrow fees modeled). EDGAR filings are not replayed.
 
@@ -50,6 +53,7 @@ from typing import Any
 
 import pandas as pd
 
+from app.services.trading import strategies
 from app.services.trading.config import DEFAULT, BotConfig
 from app.services.trading.learning import learn, trades_from_orders
 from app.services.trading.news import score_articles
@@ -688,12 +692,19 @@ def run_backtest(
                             snaps[sym], daily[sym] = snap, m.prior_daily(sym, et.date())
             window = t - timedelta(days=HISTORY_DAYS)
             recent_fills = [f for f in sim.fills if _dt(f["filled_at"]) >= window]
-            if learn_cache[0] != sim.version:
+            if learn_cache[0] != sim.version or et.minute == 0:
+                # Same as cli.state_from_responses: learning report + strategies.allocate sizes.
+                _, learning = learn(
+                    recent_fills, cfg.order_prefix, cfg.learn_window, cfg.learn_min_trades
+                )
+                alloc = strategies.allocate(
+                    trades_from_orders(recent_fills, cfg.order_prefix), cfg, t
+                )
                 learn_cache = (
                     sim.version,
-                    learn(recent_fills, cfg.order_prefix, cfg.learn_window, cfg.learn_min_trades),
+                    ({k: a.mult for k, a in alloc.items()}, learning, strategies.report(alloc)),
                 )
-            size_mult, learning = learn_cache[1]
+            size_mult, learning, allocation = learn_cache[1]
             equity = sim.equity()
             gross_stock = sum(
                 abs(p.qty) * sim.marks.get(s, p.avg) for s, p in sim.pos.items() if not p.crypto
@@ -736,6 +747,7 @@ def run_backtest(
                 cash=max(0.0, equity - longs - shorts),
                 crypto_bars=m.crypto_bars(t),
                 size_mult=size_mult,
+                allocation=allocation,
                 learning=learning,
             )
             plan = make_plan(st, cfg)

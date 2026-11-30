@@ -5,6 +5,7 @@ Every entry order's client_order_id carries its signal kind:
     nl / ns  news-driven long / short (stocks)
     ml / ms  momentum-only long / short (stocks)
     cb / cn  crypto breakout / crypto news
+    rl / fs  dip buy (long) / fade short (stocks; strategies.py)
 
 Each run rebuilds the trade history from the broker's filled orders (no separate storage),
 pairs every entry with the fills that closed it, and computes, per kind, over its most recent
@@ -29,6 +30,8 @@ KINDS = {
     "ms": "momentum short",
     "cb": "crypto breakout",
     "cn": "crypto news",
+    "rl": "dip buy",
+    "fs": "fade short",
 }
 
 
