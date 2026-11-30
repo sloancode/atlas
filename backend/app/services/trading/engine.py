@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
-from app.services.trading import edgar
+from app.services.trading import edgar, rss
 from app.services.trading.cli import state_from_responses
 from app.services.trading.config import DEFAULT, BotConfig
 from app.services.trading.news import score_articles
@@ -251,6 +251,24 @@ def collect_news(b: PaperBroker, now: datetime, log=None) -> tuple[list[dict], d
     return articles, merge_scores(*scored), status
 
 
+def add_feed_news(
+    data: dict, alpaca_articles: list[dict], now: datetime, held: list[str], cands: list[str]
+) -> None:
+    """Ask the free per-ticker feeds (rss.py) about held stocks and the scanned candidates that
+    Alpaca had no scored news for, and add what they find to data["news"]. Never raises."""
+    want = [s for s in dict.fromkeys([*held, *cands]) if s not in data["news"]]
+    since = now - timedelta(minutes=NEWS_LOOKBACK_MINUTES)
+    seen = {str(a.get("headline") or "") for a in alpaca_articles}
+    try:
+        scores, status, headlines = rss.fetch_scores(want, since, seen)
+    except Exception as exc:  # noqa: BLE001 - optional source: a failure never stops the run
+        data["news_sources"]["rss"] = f"error, skipped: {exc}"
+        return
+    data["news_sources"].update(status)
+    data["feed_headlines"] = headlines
+    data["news"] = merge_scores(data["news"], scores)
+
+
 def _crypto_bars(b: PaperBroker, pairs, now: datetime) -> dict[str, list]:
     return b.paged(
         "/v1beta3/crypto/us/bars",
@@ -387,6 +405,7 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     snaps, data["screened_out"] = screen(snaps, set(news_syms) | set(held), cfg)
     cands = [c for c in cands if c in snaps]
     data["snapshots"] = snaps
+    add_feed_news(data, news, now, held, cands)
     if not cands:
         data["assets"] = []
         return data
@@ -509,6 +528,7 @@ def run(
         "crypto_universe": data["crypto_universe"],
         "crypto_pairs": list(cfg.crypto_pairs),
         "screened_out": data.get("screened_out", []),
+        "feed_headlines": data.get("feed_headlines", [])[:40],
         "rounds": [],
     }
     for rnd in range(MAX_ROUNDS):

@@ -75,3 +75,9 @@ def factory(engine):
             )
         )
     return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_news_feeds(monkeypatch):
+    """Tests never reach Yahoo/Google; rss tests turn feeds on explicitly."""
+    monkeypatch.setenv("ATLAS_RSS_SOURCES", "none")

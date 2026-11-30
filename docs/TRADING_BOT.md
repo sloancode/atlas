@@ -206,6 +206,13 @@ acts on them.
   non-reliance 4.02 -2, impairment 2.06 -1, unregistered
   share sales 3.02 -1, auditor change 4.01 -1). If EDGAR fails the run continues on Alpaca news.
   New sources (X later) plug into `collect_news()` in engine.py with the same shape.
+- **Free per-stock feeds (`rss.py`, 2026-11-30):** during market hours, Yahoo Finance and
+  Google News headline feeds are read for held stocks and for scanned candidates that Alpaca had
+  no scored news for (up to 25 tickers, 8 at a time, 6 s timeout each). Only headlines from the
+  last 60 minutes count, a story already seen in Alpaca's news is not counted twice, and they
+  are scored with the same keyword lists. A feed that fails is skipped. Choose feeds with the
+  repository variable `ATLAS_RSS_SOURCES` (`yahoo,google` by default; `none` turns them off).
+  The report lists every headline read under `feed_headlines`.
 - **Crypto:** tradable USD pairs from Alpaca's asset list, kept if they did at least
   `crypto_min_24h_dollar_volume` ($1M) over the last 24 closed hours, most liquid first, at
   most `crypto_max_pairs` (20). Coins already held are always kept. Falls back to the fixed 12

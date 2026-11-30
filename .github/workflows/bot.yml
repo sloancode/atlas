@@ -4,6 +4,7 @@
 # Optional repository variables (Settings -> Secrets and variables -> Actions -> Variables):
 #   ALPACA_DATA_FEED (iex, sip or delayed_sip; default iex)
 #   ATLAS_DRAWDOWN_RESET_DATE (YYYY-MM-DD: resume after you reviewed a 15% drawdown pause)
+#   ATLAS_RSS_SOURCES (free Yahoo/Google headline feeds; default yahoo,google; none = off)
 # GitHub's own schedule is unreliable (it often skips hours), so an outside timer such as
 # cron-job.org should also start this workflow every 5 minutes through workflow_dispatch.
 # See docs/TRADING_BOT.md, "Outside timer".
@@ -51,6 +52,7 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           ALPACA_DATA_FEED: ${{ vars.ALPACA_DATA_FEED }}
           ATLAS_DRAWDOWN_RESET_DATE: ${{ vars.ATLAS_DRAWDOWN_RESET_DATE }}
+          ATLAS_RSS_SOURCES: ${{ vars.ATLAS_RSS_SOURCES || 'yahoo,google' }}
         run: |
           if [ -z "$ALPACA_API_KEY_ID" ]; then
             echo "No Alpaca keys in the repository secrets yet; nothing to do."
