@@ -90,6 +90,26 @@ class BotConfig:
     crypto_discover: bool = True
     crypto_min_24h_dollar_volume: float = 1_000_000.0
     crypto_max_pairs: int = 20
+    # --- More strategies (strategies.py, 2026-11-30): run side by side, each scored alone ---
+    # Dip buy "rl": a stock in an uptrend (last close above its 20-day average) that fell at
+    # least dip_pct today on no bad news and is back above today's VWAP -> buy the bounce.
+    dip_buy: bool = True
+    dip_pct: float = 3.0
+    # Fade short "fs": a stock up at least fade_gap_pct today with no news that has turned
+    # below its open and VWAP on real volume -> short the fade (shortable, easy to borrow only).
+    fade_short: bool = True
+    fade_gap_pct: float = 4.0
+    reversion_target_r: float = 1.5  # these two take profit sooner: 1.5x the stop distance
+    # Money allocation between strategies (see strategies.py for the rules)
+    alloc_window: int = 20  # last finished trades per strategy that count
+    alloc_min_trades: int = 5  # below this a strategy is "learning" ...
+    alloc_learning_mult: float = 0.5  # ... and trades at half size
+    alloc_min_mult: float = 0.25  # smallest size for a weak strategy (never zero unless paused)
+    alloc_pause_trades: int = 10  # a strategy needs this many trades before it can be paused
+    alloc_pause_profit_factor: float = 0.8  # paused if losing on average and PF below this
+    alloc_pause_days: int = 5  # pause length after its last finished trade
+    alloc_min_cap_share: float = 0.15  # each live stock strategy may use >= 15% of max gross
+    alloc_max_cap_share: float = 0.6  # ... and at most 60%
 
 
 DEFAULT = BotConfig()
