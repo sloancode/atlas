@@ -597,6 +597,82 @@ class Market:
 # ---------- the replay ----------
 
 
+# Leveraged / inverse ETFs (2x-3x daily): they can jump 20-40% overnight on a 7-13% index move.
+LEVERAGED_ETFS = frozenset(
+    "TQQQ SQQQ SOXL SOXS UPRO SPXU SPXL SPXS TNA TZA LABU LABD FAS FAZ TECL TECS FNGU FNGD "
+    "NVDL NVDS TSLL TSLQ TSLZ MSTU MSTX MSTZ CONL NAIL UVXY SVXY UCO SCO BOIL KOLD YINN YANG "
+    "QLD SSO TMF TMV DPST URTY SDOW UDOW SPXL GUSH DRIP JNUG JDST NUGT DUST AMDL BITX ETHU".split()
+)
+
+
+@dataclass(frozen=True)
+class Variant:
+    """A what-if change to test on the same data (not live rules until moved into the planner).
+
+    flat_overnight   close every stock position at 15:50 ET (crypto keeps trading 24/7)
+    no_leveraged     never trade LEVERAGED_ETFS
+    only_kinds       open only these signal kinds (learning.KINDS codes), e.g. {"nl"}
+    """
+
+    name: str = "baseline"
+    label: str = "Current rules"
+    flat_overnight: bool = False
+    no_leveraged: bool = False
+    only_kinds: frozenset[str] | None = None
+
+
+VARIANTS = {
+    v.name: v
+    for v in (
+        Variant(),
+        Variant("flat_overnight", "Close all stocks before 4 PM", flat_overnight=True),
+        Variant("no_leveraged", "No 3x leveraged funds", no_leveraged=True),
+        Variant("news_long_only", "Only good-news buys", only_kinds=frozenset({"nl"})),
+        Variant(
+            "all_three",
+            "All three together",
+            flat_overnight=True,
+            no_leveraged=True,
+            only_kinds=frozenset({"nl"}),
+        ),
+    )
+}
+FLATTEN_AT = (15, 50)
+
+
+def _apply_variant(v: Variant, actions: list[Action], sim: Sim, et: datetime, prefix: str):
+    out = []
+    for a in actions:
+        if a.action in ("buy", "short", "crypto_buy"):
+            kind = (a.client_order_id or "").removeprefix(f"{prefix}-entry-").split("-", 1)[0]
+            if v.only_kinds is not None and kind not in v.only_kinds:
+                continue
+            if v.no_leveraged and a.symbol in LEVERAGED_ETFS:
+                continue
+            if v.flat_overnight and a.action != "crypto_buy" and (et.hour, et.minute) >= FLATTEN_AT:
+                continue
+        out.append(a)
+    if v.flat_overnight and (et.hour, et.minute) >= FLATTEN_AT and et.hour < 16:
+        closing = {a.symbol for a in out if a.action in ("sell", "cover")}
+        for sym, p in sim.pos.items():
+            if p.crypto or sym in closing:
+                continue
+            for oid in [k for k, o in sim.orders.items() if o.symbol == sym]:
+                out.append(Action("cancel", sym, "flatten before the close", order_id=oid))
+            long = p.qty > 0
+            out.append(
+                Action(
+                    "sell" if long else "cover",
+                    sym,
+                    "flatten before the close",
+                    side="sell" if long else "buy",
+                    qty=abs(p.qty),
+                    client_order_id=f"{prefix}-exit-{sym}-{et:%Y%m%d-%H%M}",
+                )
+            )
+    return out
+
+
 def _session(now: datetime) -> bool:
     et = now.astimezone(ET)
     return et.weekday() < 5 and (9, 35) <= (et.hour, et.minute) < SESSION_CLOSE
@@ -612,6 +688,7 @@ def run_backtest(
     crypto_slippage_bps: float = 10.0,
     costs: Costs = Costs(),
     max_candidates: int = 100,
+    variant: Variant = Variant(),
     log=lambda m: print(m, file=sys.stderr),
 ) -> dict:
     from app.services.trading.engine import _stock_like
@@ -671,6 +748,8 @@ def run_backtest(
                 cands = list(dict.fromkeys([*news_syms, *DEFAULT_UNIVERSE, *m.days]))
                 for sym in cands:
                     if len(snaps) >= max_candidates and sym not in held:
+                        continue
+                    if variant.no_leveraged and sym in LEVERAGED_ETFS and sym not in held:
                         continue
                     snap = m.snapshot(sym, t)
                     if snap is None:
@@ -751,6 +830,7 @@ def run_backtest(
                 learning=learning,
             )
             plan = make_plan(st, cfg)
+            plan.actions = _apply_variant(variant, plan.actions, sim, et, cfg.order_prefix)
             for a in plan.actions:
                 sim.place(a, t)
             actions += len(plan.actions)
@@ -776,6 +856,8 @@ def run_backtest(
         ]
     card = build(trades, curve, spy, costs, log_rows=100_000)
     card["backtest"] = {
+        "variant": variant.name,
+        "variant_label": variant.label,
         "decisions": decisions,
         "orders_planned": actions,
         "fills": len(sim.fills),
@@ -797,7 +879,10 @@ def run_backtest(
 
 def report_markdown(card: dict) -> str:
     bt = card["backtest"]
-    md = to_markdown(card, "Backtest of the current strategy")
+    title = "Backtest of the current strategy"
+    if bt.get("variant", "baseline") != "baseline":
+        title = f"Backtest what-if: {bt['variant_label']}"
+    md = to_markdown(card, title)
     extra = [
         "### Backtest details",
         "",
@@ -828,6 +913,64 @@ def _m(x: float) -> str:
     return f"${x:,.2f}"
 
 
+_DATA: dict = {}
+_ARGS: Any = None
+
+
+def _run_one(name: str) -> dict:
+    return run_backtest(
+        _DATA,
+        step_minutes=_ARGS.step,
+        stock_slippage_bps=_ARGS.stock_slippage_bps,
+        crypto_slippage_bps=_ARGS.crypto_slippage_bps,
+        variant=VARIANTS[name],
+    )
+
+
+def comparison_markdown(cards: list[dict]) -> str:
+    L = [
+        "## Backtest comparison (same data, same costs)",
+        "",
+        "| What-if | Return | vs SPY | Max drawdown | Trades | Win rate | Avg win / loss "
+        "| Profit factor |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for c in cards:
+        spy = c["spy_return_pct"]
+        pf = "n/a" if c["profit_factor"] is None else c["profit_factor"]
+        L.append(
+            f"| {c['backtest']['variant_label']} | {c['return_pct']:+.2f}% | "
+            + (f"{spy:+.2f}%" if spy is not None else "n/a")
+            + f" | {c['max_drawdown_pct']:.1f}% | {c['trades']} | {c['win_rate_pct']:g}% | "
+            f"{_m(c['avg_win'])} / {_m(abs(c['avg_loss']))} | {pf} |"
+        )
+    return "\n".join(L) + "\n"
+
+
+def _write_outputs(card: dict, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.md").write_text(report_markdown(card))
+    (out / "report.json").write_text(json.dumps(card, indent=2, default=str))
+    cols = [
+        "closed_at",
+        "opened_at",
+        "symbol",
+        "side",
+        "reason",
+        "qty",
+        "entry_price",
+        "exit_price",
+        "exit_how",
+        "fees",
+        "pnl",
+        "ret_pct",
+    ]
+    with (out / "trades.csv").open("w") as fh:
+        fh.write(",".join(cols) + "\n")
+        for r in card["trade_log"]:
+            fh.write(",".join(str(r.get(c, "")) for c in cols) + "\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Replay history through the current strategy")
     ap.add_argument("--days", type=int, default=60, help="Calendar days to replay (to yesterday)")
@@ -840,7 +983,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data", help="Use data saved earlier with --save-data (no download)")
     ap.add_argument("--save-data", help="Save the downloaded data here (JSON)")
     ap.add_argument("--out", default="backtest-out", help="Folder for report.md / report.json")
+    ap.add_argument(
+        "--variants",
+        default="baseline",
+        help="Comma-separated what-ifs on the same data, or 'all': " + ", ".join(VARIANTS),
+    )
     args = ap.parse_args(argv)
+    names = list(VARIANTS) if args.variants == "all" else args.variants.split(",")
+    unknown = [n for n in names if n not in VARIANTS]
+    if unknown:
+        print(f"Unknown variant(s): {', '.join(unknown)}. Choose from {', '.join(VARIANTS)}.")
+        return 2
     if args.step % 5 or args.step <= 0:
         print("--step must be a multiple of 5 minutes")
         return 2
@@ -877,35 +1030,26 @@ def main(argv: list[str] | None = None) -> int:
         if args.save_data:
             Path(args.save_data).parent.mkdir(parents=True, exist_ok=True)
             Path(args.save_data).write_text(json.dumps(data))
-    card = run_backtest(
-        data,
-        step_minutes=args.step,
-        stock_slippage_bps=args.stock_slippage_bps,
-        crypto_slippage_bps=args.crypto_slippage_bps,
-    )
+    global _DATA, _ARGS
+    _DATA, _ARGS = data, args
+    if len(names) == 1:
+        cards = [_run_one(names[0])]
+    else:
+        import multiprocessing as mp
+
+        with mp.get_context("fork").Pool(min(len(names), os.cpu_count() or 1)) as pool:
+            cards = pool.map(_run_one, names)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    md = report_markdown(card)
-    (out / "report.md").write_text(md)
-    (out / "report.json").write_text(json.dumps(card, indent=2, default=str))
-    with (out / "trades.csv").open("w") as fh:
-        cols = [
-            "closed_at",
-            "opened_at",
-            "symbol",
-            "side",
-            "reason",
-            "qty",
-            "entry_price",
-            "exit_price",
-            "exit_how",
-            "fees",
-            "pnl",
-            "ret_pct",
-        ]
-        fh.write(",".join(cols) + "\n")
-        for r in card["trade_log"]:
-            fh.write(",".join(str(r.get(c, "")) for c in cols) + "\n")
+    parts = []
+    if len(cards) > 1:
+        parts.append(comparison_markdown(cards))
+    for card in cards:
+        sub = out if len(cards) == 1 else out / card["backtest"]["variant"]
+        _write_outputs(card, sub)
+        parts.append(report_markdown(card))
+    md = "\n\n".join(parts)
+    (out / "summary.md").write_text(md)
     print(md)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
