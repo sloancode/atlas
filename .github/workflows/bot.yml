@@ -1,9 +1,15 @@
 # Automatic PAPER trading runner: every 5 minutes, around the clock.
 # Needs two repository secrets: ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY (Alpaca PAPER keys).
 # Optional: repository secret SEC_USER_AGENT ("name email") turns on SEC 8-K news.
+# Optional: repository secret ANTHROPIC_API_KEY turns on the AI analyst (Claude reviews each
+#   new trade; spend capped per month by ATLAS_ANALYST_MONTHLY_USD, default $20).
 # Optional repository variables (Settings -> Secrets and variables -> Actions -> Variables):
 #   ALPACA_DATA_FEED (iex, sip or delayed_sip; default iex)
 #   ATLAS_DRAWDOWN_RESET_DATE (YYYY-MM-DD: resume after you reviewed a 15% drawdown pause)
+#   ATLAS_RSS_SOURCES (free Yahoo/Google headline feeds; default yahoo,google; none = off)
+#   ATLAS_ANALYST_MONTHLY_USD (AI analyst spend cap per month; default 20; 0 = off)
+#   ATLAS_ANALYST_MODEL (routine checks; default claude-haiku-5-5)
+#   ATLAS_ANALYST_BIG_MODEL / ATLAS_ANALYST_BIG_PCT (trades >= 10% of equity; claude-sonnet-5-5)
 # GitHub's own schedule is unreliable (it often skips hours), so an outside timer such as
 # cron-job.org should also start this workflow every 5 minutes through workflow_dispatch.
 # See docs/TRADING_BOT.md, "Outside timer".
@@ -44,6 +50,14 @@ jobs:
           cache-dependency-glob: backend/uv.lock
       - name: Install
         run: uv sync --frozen --no-dev
+      # The AI analyst's month-to-date spend and recent rejections, carried between runs.
+      - name: Restore bot memory
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/atlas/state
+          key: atlas-state-${{ github.run_id }}
+          restore-keys: atlas-state-
       - name: Run the bot (paper account)
         env:
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
@@ -51,9 +65,22 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           ALPACA_DATA_FEED: ${{ vars.ALPACA_DATA_FEED }}
           ATLAS_DRAWDOWN_RESET_DATE: ${{ vars.ATLAS_DRAWDOWN_RESET_DATE }}
+          ATLAS_RSS_SOURCES: ${{ vars.ATLAS_RSS_SOURCES || 'yahoo,google' }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ATLAS_ANALYST_MONTHLY_USD: ${{ vars.ATLAS_ANALYST_MONTHLY_USD }}
+          ATLAS_ANALYST_MODEL: ${{ vars.ATLAS_ANALYST_MODEL }}
+          ATLAS_ANALYST_BIG_MODEL: ${{ vars.ATLAS_ANALYST_BIG_MODEL }}
+          ATLAS_ANALYST_BIG_PCT: ${{ vars.ATLAS_ANALYST_BIG_PCT }}
         run: |
           if [ -z "$ALPACA_API_KEY_ID" ]; then
             echo "No Alpaca keys in the repository secrets yet; nothing to do."
             exit 0
           fi
           uv run --no-dev python -m app.services.trading.engine --paper ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Save bot memory
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/atlas/state
+          key: atlas-state-${{ github.run_id }}

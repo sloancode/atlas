@@ -1,0 +1,155 @@
+"""Several strategies at once: scoring, pausing, budgets, and the two new signal types."""
+
+from datetime import UTC, datetime, timedelta
+
+import pandas as pd
+
+from app.services.trading import cli, strategies
+from app.services.trading.config import DEFAULT
+from app.services.trading.learning import Trade
+from app.services.trading.planner import (
+    ClosedOrder,
+    NewsScore,
+    Position,
+    Snapshot,
+    State,
+    evaluate_more,
+    make_plan,
+)
+
+NOW = datetime(2026, 11, 30, 16, 0, tzinfo=UTC)  # Monday 11 AM ET
+
+
+def trades(kind, rets, days_ago=1):
+    closed = (NOW - timedelta(days=days_ago)).isoformat()
+    return [
+        Trade(f"S{i}", kind, "long", 100, 100 + r, r, closed, closed) for i, r in enumerate(rets)
+    ]
+
+
+def test_new_strategy_trades_half_size_while_learning():
+    a = strategies.allocate(trades("rl", [1, 2]), DEFAULT, NOW)
+    assert a["rl"].status == "learning" and a["rl"].mult == 0.5
+    assert a["fs"].status == "learning" and a["fs"].trades == 0
+
+
+def test_winners_get_full_size_and_a_bigger_budget_than_losers():
+    a = strategies.allocate(trades("nl", [3] * 6) + trades("ms", [-1] * 6), DEFAULT, NOW)
+    assert a["nl"].status == "active" and a["nl"].mult == 1.0
+    assert a["ms"].mult == 0.5  # 1 + (-1)/2
+    assert a["nl"].cap_pct > a["ms"].cap_pct
+    assert all(a[k].cap_pct <= DEFAULT.max_gross_pct * 0.6 for k in strategies.STOCK_KINDS)
+    assert all(a[k].cap_pct >= DEFAULT.max_gross_pct * 0.15 for k in strategies.STOCK_KINDS)
+    assert a["cb"].cap_pct is None  # crypto keeps its own limits
+
+
+def test_a_losing_strategy_is_paused_then_put_on_probation():
+    bad = [-2, -2, -2, 1, -2, -2, -2, 1, -2, -2]  # avg -1.2%, profit factor 0.13
+    paused = strategies.allocate(trades("ms", bad, days_ago=1), DEFAULT, NOW)["ms"]
+    assert paused.status == "paused" and paused.mult == 0 and paused.cap_pct == 0
+    later = strategies.allocate(trades("ms", bad, days_ago=10), DEFAULT, NOW)["ms"]
+    assert later.status == "probation" and later.mult == DEFAULT.alloc_min_mult
+
+
+def daily(close=100.0, n=25):
+    return pd.DataFrame(
+        {"open": close, "high": close + 1, "low": close - 1, "close": close, "volume": 1e6},
+        index=range(n),
+    )
+
+
+def uptrend():
+    d = daily()
+    d["close"] = [90 + i for i in range(25)]  # last close 114, 20-day average ~104.5
+    return d
+
+
+def test_dip_buy_signal_needs_uptrend_and_bounce():
+    snap = Snapshot(last=110.0, prev_close=114.0, open=112.0, vwap=109.0, volume=8e5)
+    sig, _ = evaluate_more("AAA", snap, uptrend(), None, 0.5, DEFAULT)
+    assert sig.kind == "rl" and sig.direction == "long" and sig.target_r == 1.5
+    no_bounce = Snapshot(last=110.0, prev_close=114.0, open=112.0, vwap=111.0, volume=8e5)
+    assert evaluate_more("AAA", no_bounce, uptrend(), None, 0.5, DEFAULT)[0] is None
+    assert evaluate_more("AAA", snap, daily(120), None, 0.5, DEFAULT)[0] is None  # no uptrend
+    bad_news = NewsScore(-1, "probe")
+    assert evaluate_more("AAA", snap, uptrend(), bad_news, 0.5, DEFAULT)[0] is None
+
+
+def test_fade_short_needs_no_news_and_a_fade():
+    snap = Snapshot(last=103.0, prev_close=100.0, open=106.0, vwap=104.0, volume=1e6)
+    sig, _ = evaluate_more("BBB", snap, daily(), None, 0.5, DEFAULT)
+    assert sig.kind == "fs" and sig.direction == "short"
+    assert evaluate_more("BBB", snap, daily(), NewsScore(1, "deal"), 0.5, DEFAULT)[0] is None
+    holding = Snapshot(last=107.0, prev_close=100.0, open=106.0, vwap=104.0, volume=1e6)
+    assert evaluate_more("BBB", holding, daily(), None, 0.5, DEFAULT)[0] is None
+
+
+def base_state(**kw):
+    d = dict(
+        now=NOW,
+        equity=100_000.0,
+        last_equity=100_000.0,
+        buying_power=200_000.0,
+        account_is_paper=True,
+        shorting_enabled=True,
+        positions=[],
+        open_orders=[],
+        closed_orders=[],
+        equity_history=[],
+    )
+    d.update(kw)
+    return State(**d)
+
+
+def test_planner_places_a_dip_buy_tagged_rl_with_closer_target():
+    snap = Snapshot(last=110.0, prev_close=114.0, open=112.0, vwap=109.0, volume=8e5)
+    plan = make_plan(base_state(snapshots={"AAA": snap}, daily={"AAA": uptrend()}))
+    a = plan.actions[0]
+    assert a.client_order_id.startswith("atlasn-entry-rl-AAA-")
+    dist = a.limit_price or (110.0 - a.stop_loss_stop_price)
+    assert abs((a.take_profit_limit_price - 110.0) - 1.5 * dist) < 0.02
+
+
+def momentum_snap():
+    return Snapshot(last=106.0, prev_close=100.0, open=102.0, vwap=104.0, volume=1e6)
+
+
+def test_paused_strategy_places_nothing():
+    st = base_state(
+        snapshots={"AAA": momentum_snap()},
+        daily={"AAA": daily()},
+        size_mult={"ml": 0.0},
+        allocation={"ml": {"mult": 0.0, "cap_pct": 0.0, "note": "losing"}},
+    )
+    plan = make_plan(st)
+    assert not plan.actions
+    assert any("strategy paused" in s["reason"] for s in plan.skipped)
+
+
+def test_strategy_budget_limits_size():
+    held = Position("HELD", 300, 100.0, 100.0)  # $30k already in momentum-long
+    opened = ClosedOrder("HELD", "buy", NOW - timedelta(hours=1), "atlasn-entry-ml-HELD-x")
+    st = base_state(
+        positions=[held],
+        closed_orders=[opened],
+        snapshots={"AAA": momentum_snap()},
+        daily={"AAA": daily()},
+        allocation={"ml": {"mult": 1.0, "cap_pct": 40.0}},
+    )
+    a = make_plan(st).actions[-1]
+    assert a.symbol == "AAA" and a.qty == 94  # ($40k cap - $30k) / $106
+    full = make_plan(base_state(snapshots={"AAA": momentum_snap()}, daily={"AAA": daily()}))
+    assert full.actions[0].qty > 94
+
+
+def test_cli_fills_allocation_and_halves_unproven_strategies():
+    st, _ = cli.state_from_responses(
+        account={"account_number": "PA1", "equity": "100000", "cash": "1"},
+        positions=[],
+        open_orders=[],
+        closed_orders=[],
+        history=None,
+        now=NOW,
+        paper=True,
+    )
+    assert st.allocation["rl"]["status"] == "learning" and st.size_mult["nl"] == 0.5

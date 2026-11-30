@@ -181,7 +181,7 @@ history from the last 60 days of filled orders at Alpaca (nothing is stored else
 each entry with the fills that closed it, and scores each kind over its last 20 finished trades
 (`learning.py`):
 
-- fewer than 5 finished trades: full size while it learns;
+- fewer than 5 finished trades: half size while it learns (full size before 2026-11-30);
 - otherwise size = 1 + (average return % ÷ 2), kept between 0.25× and 1×. A kind averaging
   −1% per trade trades at half size; −1.5% or worse at a quarter; break-even or better at full.
 - kinds with a better record are ranked first when slots are scarce.
@@ -195,6 +195,55 @@ that have been working on this account. It doesn't invent new strategies, and wi
 handful of trades the scores are mostly noise, which is why 5 trades are needed before it
 acts on them.
 
+## Several strategies at once (2026-11-30, `strategies.py`)
+
+Each signal kind is a strategy with its own record, size and budget. Besides the four stock
+kinds above there are two more:
+
+| Strategy | Code | Rule |
+|---|---|---|
+| Dip buy | `rl` | stock in an uptrend (yesterday's close above its 20-day average) is down 3%+ today, no bad news, and is back above today's VWAP; take-profit at 1.5× the stop distance |
+| Fade short | `fs` | stock up 4%+ today with no news has turned below its open and VWAP on at least normal volume; shortable and easy to borrow only; take-profit at 1.5× |
+
+Every run each strategy gets a status from its last 20 finished trades:
+
+- **learning** (under 5 trades): half size, so an unproven idea can't do much damage;
+- **active**: size = 1 + (average return % ÷ 2), between 0.25× and 1× (the rule above);
+- **paused**: at least 10 trades, losing on average and profit factor under 0.8: no new trades
+  for 5 days after its last trade;
+- **probation**: after a pause, quarter size until its record recovers.
+
+Stock strategies also share the 150% gross-exposure limit: each one's budget is
+150% × (1.5 × its share of the total weight), kept between 15% and 60% of that limit, where
+weight = size × (1 + average return % if positive). Winners get more room, losers less, nobody
+gets everything, and every live strategy keeps a slice so it keeps being tested. Crypto keeps
+its own 10%/30% limits. Nothing here can go above the owner-approved limits. The run report
+shows each strategy under `summary.strategies`, and the weekly scorecard reports them by kind.
+Turn a strategy off with `dip_buy` / `fade_short` in `config.py`.
+
+## AI analyst (2026-11-30, `analyst.py`)
+
+With the repository secret `ANTHROPIC_API_KEY` set, Claude reviews every new trade the rules
+propose, once per run and only on runs that propose one. It gets each trade's chart numbers
+(today's prices, last 20 daily or 24 hourly closes), the headlines behind it, the strategy's
+record and the account's positions, and answers per trade: **approve**, **shrink** (size
+×0.1–0.9) or **reject**, with a one-line reason. It can only shrink or drop trades: it can't add
+or enlarge one, or touch stops and exits. A rejected symbol isn't proposed to it again for 30
+minutes. The report shows its answers under `analyst` (with a short market note), and each
+order's reason says what it decided.
+
+Cost control (owner's budget: $30/month Anthropic limit, 2026-11-30):
+
+- routine checks use Claude Haiku 5.5 (about $0.002 each); a trade worth 10%+ of equity goes to
+  Claude Sonnet 5.5 (about $0.03). Change with `ATLAS_ANALYST_MODEL`, `ATLAS_ANALYST_BIG_MODEL`
+  and `ATLAS_ANALYST_BIG_PCT`;
+- an in-code cap, `ATLAS_ANALYST_MONTHLY_USD` (default $20), counts every call's cost; when it
+  is reached the bot trades on the rules alone until the next month. The month's spend is kept
+  between runs in the workflow cache ("bot memory"); if that cache is lost the count restarts,
+  so keep the monthly limit in the Anthropic console as the backstop;
+- any problem (no key, API error, declined, odd answer) means the rules decide alone, exactly
+  as before. Dry runs never call Claude.
+
 ## Data sources and coverage (2026-11-29)
 
 - **Stocks scanned per run:** up to 100. Symbols with scored news go first, then Alpaca's 50
@@ -206,6 +255,13 @@ acts on them.
   non-reliance 4.02 -2, impairment 2.06 -1, unregistered
   share sales 3.02 -1, auditor change 4.01 -1). If EDGAR fails the run continues on Alpaca news.
   New sources (X later) plug into `collect_news()` in engine.py with the same shape.
+- **Free per-stock feeds (`rss.py`, 2026-11-30):** during market hours, Yahoo Finance and
+  Google News headline feeds are read for held stocks and for scanned candidates that Alpaca had
+  no scored news for (up to 25 tickers, 8 at a time, 6 s timeout each). Only headlines from the
+  last 60 minutes count, a story already seen in Alpaca's news is not counted twice, and they
+  are scored with the same keyword lists. A feed that fails is skipped. Choose feeds with the
+  repository variable `ATLAS_RSS_SOURCES` (`yahoo,google` by default; `none` turns them off).
+  The report lists every headline read under `feed_headlines`.
 - **Crypto:** tradable USD pairs from Alpaca's asset list, kept if they did at least
   `crypto_min_24h_dollar_volume` ($1M) over the last 24 closed hours, most liquid first, at
   most `crypto_max_pairs` (20), added to the fixed core list of 12, which always stays in

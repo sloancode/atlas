@@ -34,6 +34,7 @@ import pandas as pd
 
 from app.services.market.indicators import atr
 from app.services.trading.config import DEFAULT, BotConfig
+from app.services.trading.learning import kind_of as _kind_of
 
 ET = ZoneInfo("America/New_York")
 STOP_TYPES = ("stop", "stop_limit", "trailing_stop")
@@ -115,6 +116,8 @@ class State:
     cash: float | None = None  # non-marginable buying power (crypto is cash-only)
     crypto_bars: dict[str, pd.DataFrame] = field(default_factory=dict)  # "BTC/USD" -> hourly
     size_mult: dict[str, float] = field(default_factory=dict)  # learning.py, by signal kind
+    # strategies.py: {kind: {"status", "mult", "cap_pct", "note", ...}}; empty = no caps
+    allocation: dict[str, dict] = field(default_factory=dict)
     learning: dict = field(default_factory=dict)  # learning report, shown in the summary
 
 
@@ -165,6 +168,8 @@ class Signal:
     stop_dist: float
     strength: float
     why: str
+    kind: str = ""  # strategy code for learning.py; "" = derived from news/direction
+    target_r: float | None = None  # take-profit multiple; None = cfg.target_r
 
 
 def _cid(cfg: BotConfig, now_et: datetime, kind: str, symbol: str) -> str:
@@ -249,11 +254,7 @@ def evaluate(
             f"(needs {cfg.momentum_pattern_points})"
         )
     checks = long_checks if direction == "long" else short_checks
-    a = atr(daily.reset_index(drop=True), cfg.atr_days).iloc[-1]
-    a = float(a) if not pd.isna(a) else last * cfg.max_stop_pct / 100
-    stop_dist = min(
-        max(cfg.stop_atr_mult * a, last * cfg.min_stop_pct / 100), last * cfg.max_stop_pct / 100
-    )
+    stop_dist = _stop_distance(daily, last, cfg)
     news_txt = (
         f"news {score:+d}" + (f" ({news.why})" if news and news.why else "")
         if score
@@ -274,6 +275,95 @@ def evaluate(
         ),
         "",
     )
+
+
+def _stop_distance(daily: pd.DataFrame, last: float, cfg: BotConfig) -> float:
+    a = atr(daily.reset_index(drop=True), cfg.atr_days).iloc[-1]
+    a = float(a) if not pd.isna(a) else last * cfg.max_stop_pct / 100
+    return min(
+        max(cfg.stop_atr_mult * a, last * cfg.min_stop_pct / 100), last * cfg.max_stop_pct / 100
+    )
+
+
+def evaluate_more(
+    sym: str,
+    snap: Snapshot,
+    daily: pd.DataFrame,
+    news: NewsScore | None,
+    frac: float,
+    cfg: BotConfig,
+) -> tuple[Signal | None, str]:
+    """The other strategies (dip buy, fade short), tried when news/momentum found nothing.
+    Same liquidity filters as evaluate(); returns (signal, '') or (None, reason)."""
+    if len(daily) < max(cfg.breakout_days, cfg.atr_days) + 1:
+        return None, "not enough daily history"
+    last = snap.last
+    avg_vol = float(daily["volume"].tail(cfg.breakout_days).mean())
+    if last < cfg.min_price or avg_vol * last < cfg.min_avg_dollar_volume:
+        return None, "too cheap or thin"
+    if snap.prev_close <= 0:
+        return None, "no previous close"
+    chg = (last / snap.prev_close - 1) * 100
+    day_hi = (snap.open / snap.prev_close - 1) * 100  # how far it opened from yesterday
+    rvol = snap.volume / (avg_vol * frac) if avg_vol > 0 else 0.0
+    score = news.score if news else 0
+    sma = float(daily["close"].tail(cfg.breakout_days).mean())
+    prev_close = float(daily["close"].iloc[-1])
+    if cfg.dip_buy and chg <= -cfg.dip_pct and score >= 0:
+        if prev_close <= sma:
+            return None, f"down {abs(chg):.1f}% but not in an uptrend (dip buy)"
+        if last <= snap.vwap:
+            return None, f"down {abs(chg):.1f}% in an uptrend, no bounce above VWAP yet"
+        checks = [
+            f"down {abs(chg):.1f}% today",
+            f"uptrend (above {cfg.breakout_days}-day average)",
+            "back above VWAP",
+        ]
+        return (
+            Signal(
+                sym,
+                "long",
+                len(checks),
+                checks,
+                score,
+                last,
+                _stop_distance(daily, last, cfg),
+                len(checks) + min(abs(chg) / cfg.dip_pct, 2),
+                "dip buy; " + ", ".join(checks),
+                kind="rl",
+                target_r=cfg.reversion_target_r,
+            ),
+            "",
+        )
+    up = max(chg, day_hi)
+    if cfg.fade_short and score == 0 and up >= cfg.fade_gap_pct:
+        if not (last < snap.open and last < snap.vwap):
+            return None, f"up {up:.1f}% with no news, not fading yet"
+        if rvol < 1.0:
+            return None, f"up {up:.1f}% and fading, but volume only {rvol:.1f}x"
+        checks = [
+            f"up {up:.1f}% with no news",
+            "below open",
+            "below VWAP",
+            f"volume {rvol:.1f}x",
+        ]
+        return (
+            Signal(
+                sym,
+                "short",
+                len(checks),
+                checks,
+                0,
+                last,
+                _stop_distance(daily, last, cfg),
+                len(checks) + min(up / cfg.fade_gap_pct, 2) - 1,
+                "fade short; " + ", ".join(checks),
+                kind="fs",
+                target_r=cfg.reversion_target_r,
+            ),
+            "",
+        )
+    return None, ""
 
 
 def story_of(n: NewsScore | None) -> str:
@@ -464,6 +554,9 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             continue
         sig, why = evaluate(sym, snap, daily, st.news.get(sym), frac, cfg)
         if sig is None:
+            sig, why2 = evaluate_more(sym, snap, daily, st.news.get(sym), frac, cfg)
+            why = f"{why}; {why2}" if why2 and sig is None else why
+        if sig is None:
             plan.skipped.append({"symbol": sym, "reason": why})
             continue
         if sig.direction == "short":
@@ -483,10 +576,29 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         signals.append(sig)
 
     def code(sig: Signal) -> str:  # signal kind for learning.py
+        if sig.kind:
+            return sig.kind
         return ("n" if sig.news else "m") + ("l" if sig.direction == "long" else "s")
 
-    # Kinds with a better track record rank first (learning.py)
+    # Kinds with a better track record rank first (learning.py / strategies.py)
     signals.sort(key=lambda s: s.strength * st.size_mult.get(code(s), 1.0), reverse=True)
+
+    # Exposure per strategy, from the entry that opened each held stock (strategies.py caps)
+    entry_kind: dict[str, tuple[datetime, str]] = {}
+    for c in st.closed_orders:
+        k = _kind_of(c.client_order_id, cfg.order_prefix)
+        if (
+            k
+            and c.filled_at
+            and (c.symbol not in entry_kind or c.filled_at > entry_kind[c.symbol][0])
+        ):
+            entry_kind[c.symbol] = (c.filled_at, k)
+    kind_gross: dict[str, float] = {}
+    for s, p in held.items():
+        if s in exiting or p.asset_class == "crypto":
+            continue
+        k = entry_kind.get(s, (None, "?"))[1]
+        kind_gross[k] = kind_gross.get(k, 0.0) + abs(p.qty) * p.current_price
 
     # 4) Entries
     bp = st.buying_power
@@ -501,17 +613,30 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         if not reason and story and stories.get(story, 0) >= cfg.max_entries_per_story:
             reason = f"max {cfg.max_entries_per_story} new trades per story this run"
         qty = 0
-        mult = st.size_mult.get(code(sig), 1.0)
+        kind = code(sig)
+        mult = st.size_mult.get(kind, 1.0)
+        alloc = st.allocation.get(kind) or {}
+        if not reason and mult <= 0:
+            reason = f"strategy paused ({alloc.get('note') or 'losing record'})"
         if not reason:
             room = st.equity * cfg.max_gross_pct / 100 - gross
+            cap = alloc.get("cap_pct")
+            kind_room = (
+                st.equity * cap / 100 - kind_gross.get(kind, 0.0) if cap is not None else room
+            )
             qty = min(
                 math.floor(st.equity * cfg.risk_per_trade_pct * mult / 100 / sig.stop_dist),
                 math.floor(st.equity * cfg.max_position_pct / 100 / sig.last),
                 math.floor(max(room, 0) / sig.last),
+                math.floor(max(kind_room, 0) / sig.last),
                 math.floor(max(bp, 0) * 0.95 / sig.last),
             )
             if qty < 1:
-                reason = "no room left (exposure or buying power)"
+                reason = (
+                    f"strategy budget used ({cap:g}% of equity)"
+                    if cap is not None and kind_room < sig.last <= room
+                    else "no room left (exposure or buying power)"
+                )
         if reason:
             plan.skipped.append(
                 {"symbol": sig.symbol, "reason": f"{sig.direction} signal OK, but {reason}"}
@@ -519,18 +644,15 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             continue
         long = sig.direction == "long"
         stop = sig.last - sig.stop_dist if long else sig.last + sig.stop_dist
-        target = (
-            sig.last + cfg.target_r * sig.stop_dist
-            if long
-            else sig.last - cfg.target_r * sig.stop_dist
-        )
+        r = sig.target_r or cfg.target_r
+        target = sig.last + r * sig.stop_dist if long else sig.last - r * sig.stop_dist
         value = qty * sig.last
         plan.actions.append(
             Action(
                 "buy" if long else "short",
                 sig.symbol,
                 f"{sig.why}; ~${value:,.0f}, risk ~${qty * sig.stop_dist:,.0f}"
-                + (f"; size x{mult:g} from this signal's track record" if mult < 1 else ""),
+                + (f"; size x{mult:g} from this strategy's track record" if mult < 1 else ""),
                 side="buy" if long else "sell",
                 qty=qty,
                 type="market",
@@ -538,10 +660,11 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
                 order_class="bracket",
                 stop_loss_stop_price=round(stop, 2),
                 take_profit_limit_price=round(target, 2),
-                client_order_id=_cid(cfg, now_et, f"entry-{code(sig)}", sig.symbol),
+                client_order_id=_cid(cfg, now_et, f"entry-{kind}", sig.symbol),
             )
         )
         gross += value
+        kind_gross[kind] = kind_gross.get(kind, 0.0) + value
         bp -= value
         open_slots -= 1
         entries_today += 1
@@ -575,5 +698,9 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         "signals": [f"{s.direction} {s.symbol}" for s in signals],
         "crypto": crypto_summary,
         "learning": st.learning,
+        "strategies": {
+            k: {f: a.get(f) for f in ("status", "mult", "cap_pct", "trades", "avg_ret_pct")}
+            for k, a in st.allocation.items()
+        },
     }
     return plan

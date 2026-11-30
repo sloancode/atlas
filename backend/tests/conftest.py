@@ -75,3 +75,11 @@ def factory(engine):
             )
         )
     return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_news_feeds(monkeypatch, tmp_path):
+    """Tests never reach Yahoo/Google or Claude; tests that need them turn them on."""
+    monkeypatch.setenv("ATLAS_RSS_SOURCES", "none")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ATLAS_STATE_DIR", str(tmp_path / "state"))
