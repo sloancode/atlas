@@ -449,3 +449,74 @@ def test_cli_parses_crypto_positions_and_bars():
     )
     assert st.positions[0].asset_class == "crypto" and st.cash == 40_000.0
     assert list(st.crypto_bars["BTC/USD"]["close"]) == [1.5, 1.5, 1.5]
+
+
+# ---------- Closed crypto bars, story cap, drawdown latch ----------
+
+
+def test_cli_drops_the_still_forming_crypto_hour():
+    now = datetime(2026, 11, 28, 3, 30, tzinfo=ET).astimezone(ZoneInfo("UTC"))
+    rows = [
+        {"t": (now - timedelta(minutes=30 + 60 * k)).isoformat(), "o": 1, "h": 1, "l": 1, "c": k}
+        for k in range(3)
+    ]  # bars that started 30, 90 and 150 minutes ago: the newest is still forming
+    bars = cli.parse_crypto_bars({"bars": {"BTC/USD": rows}}, now)
+    assert list(bars["BTC/USD"]["close"]) == [2, 1]
+    assert len(cli.parse_crypto_bars({"bars": {"BTC/USD": rows}})["BTC/USD"]) == 3
+
+
+def test_one_story_opens_at_most_two_stock_positions():
+    snaps = {s: up_snap() for s in ("AAA", "BBB", "CCC", "DDD")}
+    story = NewsScore(2, "Big Deal: AAA to buy BBB and CCC")
+    news = {"AAA": story, "BBB": story, "CCC": story, "DDD": NewsScore(1, "other news")}
+    plan = make_plan(state(snaps, news=news, buying_power=1_000_000.0))
+    bought = [a.symbol for a in acts(plan, "buy")]
+    assert len([s for s in bought if s != "DDD"]) == 2 and "DDD" in bought
+    capped = [s for s in ("AAA", "BBB", "CCC") if s not in bought]
+    assert "per story" in reason(plan, capped[0])
+
+
+def test_story_cap_is_shared_with_crypto():
+    story = NewsScore(2, "ETF approved")
+    bars = {p: hourly(last=None) for p in ("SOL/USD", "ETH/USD", "AVAX/USD")}
+    news = {p: story for p in bars}
+    plan = make_plan(crypto_state(bars, news=news))
+    assert len(acts(plan, "crypto_buy")) == 2
+    assert any("per story" in s["reason"] for s in plan.skipped)
+
+
+@pytest.mark.parametrize(
+    "history,equity,paused",
+    [
+        ([100_000.0, 84_000.0], 90_000.0, True),  # fell 16%, recovered to -10%: still paused
+        ([100_000.0, 84_000.0, 101_000.0], 100_500.0, False),  # new high since: resumes
+        ([100_000.0, 90_000.0], 92_000.0, False),  # never hit the 15% line
+    ],
+)
+def test_drawdown_pause_latches_until_new_high(history, equity, paused):
+    st = state({"AAA": up_snap()}, equity=equity, last_equity=equity, equity_history=history)
+    plan = make_plan(st)
+    assert bool(acts(plan, "buy")) is not paused
+    if paused:
+        assert "ATLAS_DRAWDOWN_RESET_DATE" in reason(plan, "AAA")
+    off = make_plan(st, BotConfig(drawdown_latch=False))
+    assert acts(off, "buy")
+
+
+def test_drawdown_reset_date_drops_older_history():
+    day = 86_400
+    base = int(datetime(2026, 11, 2, 17, tzinfo=ZoneInfo("UTC")).timestamp())
+    hist = {"equity": [100_000, 84_000, 88_000], "timestamp": [base, base + day, base + 2 * day]}
+    kw = dict(
+        account={"account_number": "PA1", "equity": "88000", "last_equity": "88000"},
+        positions=[],
+        open_orders=[],
+        closed_orders=[],
+        history=hist,
+        now=NOW,
+        paper=True,
+    )
+    st, _ = cli.state_from_responses(**kw)
+    assert st.equity_history == [100_000.0, 84_000.0, 88_000.0]
+    st, _ = cli.state_from_responses(**kw, drawdown_reset=datetime(2026, 11, 4).date())
+    assert st.equity_history == [88_000.0]

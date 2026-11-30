@@ -52,6 +52,25 @@ Stocks trade only during regular hours (9:30–16:00). Outside them Alpaca accep
 orders, stops and brackets don't protect positions, and prices are thin, so the bot holds
 existing stock positions with their broker-side orders instead of trading them.
 
+### Outside timer (needed: GitHub's own schedule skips most runs)
+
+From Nov 27 to Nov 30, 2026 GitHub fired only 9 of the ~860 scheduled runs, none in market
+hours. A free timer at cron-job.org starts the workflow every 5 minutes instead:
+
+1. GitHub -> Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens ->
+   Generate new token. Repository access: only `sloancode/atlas`. Permissions: **Actions: Read
+   and write** (nothing else). Pick an expiry and copy the token.
+2. cron-job.org -> sign up -> Create cronjob:
+   - URL: `https://api.github.com/repos/sloancode/atlas/actions/workflows/bot.yml/dispatches`
+   - Schedule: every 5 minutes
+   - Advanced: request method **POST**; headers `Authorization: Bearer <token>`,
+     `Accept: application/vnd.github+json`, `Content-Type: application/json`;
+     request body `{"ref":"main"}`
+3. Save. A working call returns HTTP 204, and a new run shows in the repo's Actions tab.
+
+The workflow's concurrency group stops two runs from trading at once. To stop the timer,
+disable the cronjob (or the workflow in GitHub). When the token expires, make a new one.
+
 ## Manual / Claude run (backup)
 
 The steps below run the same planner by hand with the Alpaca connector, with Claude reading the
@@ -175,6 +194,29 @@ This is learning in a narrow, honest sense: the bot shifts money toward the kind
 that have been working on this account. It doesn't invent new strategies, and with only a
 handful of trades the scores are mostly noise, which is why 5 trades are needed before it
 acts on them.
+
+## Data sources and coverage (2026-11-29)
+
+- **Stocks scanned per run:** up to 100. Symbols with scored news go first, then Alpaca's 50
+  most-active stocks and 50 top gainers/losers. Screener/mover picks are dropped before the scan
+  if under `screener_min_price` ($5) or under `screener_min_dollar_volume` ($1M) yesterday.
+- **News:** every Alpaca (Benzinga) headline from the last 60 minutes (paged, up to 500), plus
+  SEC EDGAR 8-K filings when `SEC_USER_AGENT` is set (e.g. `ATLAS bot you@example.com`; the SEC
+  requires a contact). 8-Ks only score items with a clear direction (bankruptcy 1.03 -2,
+  non-reliance 4.02 -2, impairment 2.06 -1, unregistered
+  share sales 3.02 -1, auditor change 4.01 -1). If EDGAR fails the run continues on Alpaca news.
+  New sources (X later) plug into `collect_news()` in engine.py with the same shape.
+- **Crypto:** tradable USD pairs from Alpaca's asset list, kept if they did at least
+  `crypto_min_24h_dollar_volume` ($1M) over the last 24 closed hours, most liquid first, at
+  most `crypto_max_pairs` (20). Coins already held are always kept. Falls back to the fixed 12
+  pairs if the asset list can't be read. Only closed hourly bars are used for signals.
+- **Data feed:** `ALPACA_DATA_FEED` = `iex` (free, default), `sip` (Algo Trader Plus) or
+  `delayed_sip`. If you switch to `sip`, raise the dollar-volume floors: they assume IEX volume.
+- **Same-story cap:** one headline or filing opens at most `max_entries_per_story` (2) new
+  positions per run, stocks and crypto together.
+- **Drawdown pause latch:** after a 15% fall from peak the bot stays paused, even if equity
+  recovers a little, until it makes a new high or you set `ATLAS_DRAWDOWN_RESET_DATE=YYYY-MM-DD`
+  (days before that date are ignored). It looks at 3 months of daily equity.
 
 ## Risk limits (whole account, enforced in code)
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -105,8 +105,12 @@ def parse_daily(obj, today) -> dict[str, pd.DataFrame]:
     return out
 
 
-def parse_crypto_bars(obj) -> dict[str, pd.DataFrame]:
-    """Hourly crypto bars per pair ('BTC/USD'); the current, still-forming hour is kept."""
+def parse_crypto_bars(obj, now: datetime | None = None) -> dict[str, pd.DataFrame]:
+    """Hourly crypto bars per pair ('BTC/USD'), closed hours only.
+
+    A bar stamped t covers [t, t + 1h). With `now`, a bar whose hour hasn't ended yet is
+    dropped, so the EMAs and the 24h breakout don't flicker while the hour is still forming.
+    """
     if obj is None:
         return {}
     bars = obj.get("bars", obj) if isinstance(obj, dict) else None
@@ -116,6 +120,8 @@ def parse_crypto_bars(obj) -> dict[str, pd.DataFrame]:
     out = {}
     for pair, rows in bars.items():
         rows = sorted(rows or [], key=lambda r: r["t"])
+        if now is not None:
+            rows = [r for r in rows if _dt(r["t"]) + timedelta(hours=1) <= now]
         if rows:
             out[pair] = pd.DataFrame(
                 {k: [float(r[c]) for r in rows] for k, c in cols},
@@ -165,6 +171,22 @@ def parse_news(obj) -> dict[str, NewsScore]:
     return out
 
 
+def _equity_history(hist: dict, reset: date | None) -> list[float]:
+    """Daily equity, oldest first. With `reset` (the owner reviewed a drawdown pause), days
+    before that date are ignored, so the pause latch starts over from there."""
+    equity = hist.get("equity") or []
+    stamps = hist.get("timestamp") or []
+    out = []
+    for i, x in enumerate(equity):
+        if not x:
+            continue
+        if reset is not None and i < len(stamps) and stamps[i]:
+            if datetime.fromtimestamp(int(stamps[i]), UTC).astimezone(ET).date() < reset:
+                continue
+        out.append(float(x))
+    return out
+
+
 def parse_assets(obj) -> dict[str, Asset]:
     """Accepts {SYM: asset}, [asset, ...] or one asset (each raw or {"data": asset})."""
     if obj is None:
@@ -201,6 +223,7 @@ def state_from_responses(
     news=None,
     assets=None,
     crypto_bars=None,
+    drawdown_reset: date | None = None,
 ) -> tuple[State, list[dict]]:
     """Build planner input from Alpaca responses (raw or connector-wrapped)."""
     account = account or {}
@@ -248,6 +271,7 @@ def state_from_responses(
         closed_raw, DEFAULT.order_prefix, DEFAULT.learn_window, DEFAULT.learn_min_trades
     )
     hist = history or {}
+    equity_hist = _equity_history(hist, drawdown_reset)
     snaps, skipped = parse_snapshots(snapshots, today)
     state = State(
         now=now,
@@ -259,13 +283,13 @@ def state_from_responses(
         positions=pos,
         open_orders=opens,
         closed_orders=closed,
-        equity_history=[float(x) for x in (hist.get("equity") or []) if x],
+        equity_history=equity_hist,
         snapshots=snaps,
         daily=parse_daily(daily, today),
         news=parse_news(news),
         assets=parse_assets(assets),
         cash=float(account.get("non_marginable_buying_power") or account.get("cash") or 0),
-        crypto_bars=parse_crypto_bars(crypto_bars),
+        crypto_bars=parse_crypto_bars(crypto_bars, now),
         size_mult=size_mult,
         learning=learning,
     )

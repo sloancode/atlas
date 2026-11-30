@@ -1,11 +1,18 @@
 # Automatic PAPER trading runner: every 5 minutes, around the clock.
 # Needs two repository secrets: ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY (Alpaca PAPER keys).
+# Optional: repository secret SEC_USER_AGENT ("name email") turns on SEC 8-K news.
+# Optional repository variables (Settings -> Secrets and variables -> Actions -> Variables):
+#   ALPACA_DATA_FEED (iex, sip or delayed_sip; default iex)
+#   ATLAS_DRAWDOWN_RESET_DATE (YYYY-MM-DD: resume after you reviewed a 15% drawdown pause)
+# GitHub's own schedule is unreliable (it often skips hours), so an outside timer such as
+# cron-job.org should also start this workflow every 5 minutes through workflow_dispatch.
+# See docs/TRADING_BOT.md, "Outside timer".
 # To pause the bot: GitHub -> Actions -> "Paper trading bot" -> "..." -> Disable workflow.
 name: Paper trading bot
 
 on:
   schedule:
-    - cron: "*/5 * * * *"  # GitHub may start scheduled runs a few minutes late
+    - cron: "3-58/5 * * * *"  # off the busy :00/:05 marks; GitHub still skips many runs
   workflow_dispatch:
     inputs:
       dry_run:
@@ -41,6 +48,9 @@ jobs:
         env:
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
           ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          ALPACA_DATA_FEED: ${{ vars.ALPACA_DATA_FEED }}
+          ATLAS_DRAWDOWN_RESET_DATE: ${{ vars.ATLAS_DRAWDOWN_RESET_DATE }}
         run: |
           if [ -z "$ALPACA_API_KEY_ID" ]; then
             echo "No Alpaca keys in the repository secrets yet; nothing to do."
