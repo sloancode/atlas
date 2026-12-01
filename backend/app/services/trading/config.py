@@ -62,6 +62,7 @@ class BotConfig:
     max_hold_days: int = 3  # close a position after this many days unless it is up
     stale_min_gain_pct: float = 1.0  # "up" means at least this unrealized gain
     cooldown_minutes: int = 30  # no new entry in a symbol traded this recently
+    one_entry_per_day: bool = False  # True: never re-enter a symbol already entered today
     first_entry_et: str = "09:45"
     last_entry_et: str = "15:30"  # no new entries in the last half hour
     order_prefix: str = "atlasn"
