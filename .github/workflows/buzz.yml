@@ -1,0 +1,53 @@
+# Daily social buzz check (PAPER bot only, read-only): before the US open, last30days reads what
+# Reddit, StockTwits, Polymarket and Hacker News said about the stocks the bot is likely to trade
+# today and saves a short brief per symbol. The 5-minute bot passes it to the AI analyst, which
+# can only shrink or reject trades. This job never places or changes orders, and last30days never
+# sees any keys (see backend/app/services/trading/buzz.py).
+# Optional repository variables: ATLAS_BUZZ_MAX_SYMBOLS (default 20), ATLAS_BUZZ_DAYS (default 7),
+#   ATLAS_BUZZ_SOURCES (default stocktwits,reddit,polymarket,hackernews).
+# To turn it off: GitHub -> Actions -> "Daily buzz check" -> "..." -> Disable workflow.
+name: Daily buzz check
+
+on:
+  schedule:
+    - cron: "17 12 * * 1-5"  # about 7:17 AM New York time (8:17 in summer), weekdays
+  workflow_dispatch:
+
+concurrency:
+  group: daily-buzz-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        run: uv sync --frozen --no-dev
+      - name: Check buzz
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          ATLAS_BUZZ_MAX_SYMBOLS: ${{ vars.ATLAS_BUZZ_MAX_SYMBOLS }}
+          ATLAS_BUZZ_DAYS: ${{ vars.ATLAS_BUZZ_DAYS }}
+          ATLAS_BUZZ_SOURCES: ${{ vars.ATLAS_BUZZ_SOURCES }}
+        run: uv run --no-dev python -m app.services.trading.buzz --paper
+      - name: Save buzz for the bot
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/atlas/buzz
+          key: atlas-buzz-${{ github.run_id }}

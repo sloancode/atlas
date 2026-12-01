@@ -17,6 +17,7 @@ Settings (environment / GitHub repository secrets and variables):
   ATLAS_STATE_DIR             where the month's spend and recent rejections are kept between
                               runs (the GitHub workflow keeps this folder in its cache)
 Claude is only called on runs that propose a new entry, at most once per run.
+If today's buzz check (buzz.py, daily) has a brief for a proposed symbol, Claude sees it too.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from app.services.trading import buzz
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_BIG_MODEL = "claude-sonnet-5-5"
@@ -59,7 +62,13 @@ been losing).
 You cannot add trades, enlarge them or change stops. Judge only from the data given; never \
 invent news or numbers. When the evidence is thin, prefer "shrink" over a confident call. \
 Keep each reason under 25 words, plain English, and name the deciding fact. Also give one \
-short market_note (under 30 words) on what you see overall."""
+short market_note (under 30 words) on what you see overall.
+
+Some trades include "social_buzz": a brief made earlier today from Reddit, StockTwits, \
+Polymarket and Hacker News posts. Treat it as one weak input: it skews retail and promotional, \
+StockTwits bullish/bearish tags are self-reported, and pumps are common. Use it mainly to spot \
+crowded or already-hyped trades (for example a long into extreme euphoria, or a short against a \
+squeeze crowd), never as a reason on its own to approve. No buzz means no data, not a bad sign."""
 
 SCHEMA = {
     "type": "object",
@@ -168,8 +177,9 @@ def _r(x: Any, nd: int = 2) -> Any:
         return None
 
 
-def build_context(actions: list, data: dict, state: Any) -> dict:
+def build_context(actions: list, data: dict, state: Any, social: dict | None = None) -> dict:
     """Compact facts about each proposed entry (no keys, no account numbers)."""
+    social = social or {}
     articles = data.get("articles") or []
     feed = data.get("feed_headlines") or []
     trades = []
@@ -214,6 +224,9 @@ def build_context(actions: list, data: dict, state: Any) -> dict:
         bars = state.crypto_bars.get(sym)
         if bars is not None and len(bars):
             item["hourly_closes_last_24"] = [_r(c, 6) for c in bars["close"].tail(24)]
+        brief = buzz.brief_for(social, sym)
+        if brief:
+            item["social_buzz"] = brief
         trades.append(item)
     held = [
         {
@@ -328,7 +341,9 @@ def review(actions: list, data: dict, state: Any, now: datetime, client: Any = N
         )
     model = pick_model(ask, state)
     try:
-        answer, cost = ask_claude(build_context(ask, data, state), model, client)
+        social = buzz.load(now)
+        with_buzz = sum(1 for a in ask if buzz.brief_for(social, a.symbol))
+        answer, cost = ask_claude(build_context(ask, data, state, social), model, client)
     except Exception as exc:  # noqa: BLE001 - optional layer: any failure falls back to the rules
         if isinstance(exc, AnswerError):
             st["spent_usd"] = round(st["spent_usd"] + exc.cost, 6)
@@ -362,7 +377,8 @@ def review(actions: list, data: dict, state: Any, now: datetime, client: Any = N
     save_state(st)
     return Review(
         f"reviewed {len(ask)} trade(s) with {model}: ${cost:.4f}; "
-        f"${st['spent_usd']:.2f} of ${cap:g} used this month",
+        f"${st['spent_usd']:.2f} of ${cap:g} used this month; "
+        f"social buzz for {with_buzz} of {len(ask)}",
         decisions,
         str(answer.get("market_note", ""))[:300],
         round(cost, 6),
