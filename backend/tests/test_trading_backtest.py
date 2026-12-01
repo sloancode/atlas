@@ -307,3 +307,29 @@ def test_cli_compare_folder_prints_tune_and_check(tmp_path):
     assert main(["--compare", str(out)]) == 0
     md = (out / "comparison.md").read_text()
     assert "Tune period" in md and "Check period" in md and "Current rules" in md
+
+
+def test_download_retries_after_rate_limit():
+    import pytest
+
+    from app.services.trading.backtest import _get_with_retry
+    from app.services.trading.engine import EngineError
+
+    class B:
+        calls = 0
+
+        def get(self, base, path, params):
+            B.calls += 1
+            if B.calls < 3:
+                raise EngineError("Alpaca GET /v1beta1/news failed (HTTP 429).")
+            return {"ok": True}
+
+    assert _get_with_retry(B(), "x", "/p", {}, lambda m: None, waits=(0, 0, 0)) == {"ok": True}
+    assert B.calls == 3
+
+    class Bad:
+        def get(self, base, path, params):
+            raise EngineError("Alpaca GET /v2/stocks/bars failed (HTTP 403).")
+
+    with pytest.raises(EngineError):
+        _get_with_retry(Bad(), "x", "/p", {}, lambda m: None, waits=(0,))

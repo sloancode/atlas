@@ -2,7 +2,8 @@
 # parallel job, then print one comparison with a "tune" period and a separate "check" period.
 # Read-only (market data only; it never places an order). Uses the same Alpaca PAPER keys.
 # Run it: GitHub -> Actions -> "Backtest (long)" -> Run workflow. Results: the "Compare" job's
-# Summary page (and its log). Takes about 1.5-3 hours.
+# Summary page (and its log). Takes about 1.5-3 hours. Downloads pause and retry on HTTP 429,
+# because the live bot shares the same 200 requests/minute.
 name: Backtest (long)
 
 on:

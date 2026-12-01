@@ -90,6 +90,24 @@ def _dt(v) -> datetime:
 
 # ---------- data ----------
 
+RETRY_WAITS = (5, 10, 20, 40, 60, 60, 60, 60)  # seconds; the live bot shares the rate limit
+
+
+def _get_with_retry(b, base: str, path: str, params: dict, log, waits=RETRY_WAITS) -> Any:
+    """b.get, retried after a pause when Alpaca says "too many requests" (HTTP 429) or the
+    network drops. A long download shares the account's 200 requests/minute with the live bot."""
+    from app.services.trading.engine import EngineError
+
+    for wait in (*waits, None):
+        try:
+            return b.get(base, path, params)
+        except EngineError as exc:
+            msg = str(exc)
+            if wait is None or not ("HTTP 429" in msg or "network error" in msg or "HTTP 5" in msg):
+                raise
+            log(f"  {msg} Waiting {wait}s and trying again.")
+            _time.sleep(wait)
+
 
 def fetch_data(
     b,
@@ -113,7 +131,7 @@ def fetch_data(
     def pages(path: str, params: dict, key: str, max_pages: int = 2000) -> Any:
         params, out_d, out_l = dict(params), {}, []
         for _ in range(max_pages):
-            data = b.get(ALPACA_DATA_BASE_URL, path, params)
+            data = _get_with_retry(b, ALPACA_DATA_BASE_URL, path, params, log)
             rows = data.get(key) or ({} if key == "bars" else [])
             if isinstance(rows, dict):
                 for s, r in rows.items():
