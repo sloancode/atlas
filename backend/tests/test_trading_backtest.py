@@ -156,3 +156,58 @@ def test_end_to_end_momentum_trade_hits_target():
     assert card["pnl"] > 0 and card["return_pct"] > 0
     assert card["backtest"]["trading_days"] == 1
     assert not card["backtest"]["open_positions_at_end"]
+
+
+def test_variant_only_kinds_blocks_momentum():
+    from app.services.trading.backtest import VARIANTS
+
+    card = run_backtest(_data(), variant=VARIANTS["news_long_only"], log=lambda m: None)
+    assert card["trades"] == 0  # the only signal here is momentum
+    assert card["backtest"]["variant"] == "news_long_only"
+
+
+def test_variant_flat_overnight_closes_before_the_bell():
+    from app.services.trading.backtest import VARIANTS
+
+    data = _data()
+    # Make the stock stall late in the day so a position is still open near the close.
+    bars = data["intraday"]["ZZZ"]
+    last = bars[60]["c"]
+    for b in bars[61:]:
+        b.update(o=last, h=last + 0.01, l=last - 0.01, c=last, vw=last)
+    base = run_backtest(data, log=lambda m: None)
+    flat = run_backtest(data, variant=VARIANTS["flat_overnight"], log=lambda m: None)
+    assert base["backtest"]["open_positions_at_end"]
+    assert not flat["backtest"]["open_positions_at_end"]
+    assert flat["trade_log"][-1]["exit_how"] == "bot exit"
+
+
+def test_cli_compares_variants_on_saved_data(tmp_path):
+    import json
+
+    from app.services.trading.backtest import main
+
+    f = tmp_path / "data.json"
+    f.write_text(json.dumps(_data()))
+    out = tmp_path / "out"
+    assert main(["--data", str(f), "--out", str(out), "--variants", "baseline,no_leveraged"]) == 0
+    summary = (out / "summary.md").read_text()
+    assert "Backtest comparison" in summary and "No 3x leveraged funds" in summary
+    assert (out / "no_leveraged" / "trades.csv").exists()
+
+
+def test_data_download_retries_after_rate_limit():
+    from app.services.trading.backtest import _get_retry
+    from app.services.trading.engine import EngineError
+
+    calls, waits = [], []
+
+    class B:
+        def get(self, base, path, params):
+            calls.append(path)
+            if len(calls) < 3:
+                raise EngineError(f"Alpaca GET {path} failed (HTTP 429).")
+            return {"ok": True}
+
+    assert _get_retry(B(), "x", "/news", {}, sleep=waits.append) == {"ok": True}
+    assert len(calls) == 3 and waits == [5, 10]
