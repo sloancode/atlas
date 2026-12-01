@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from app.services.trading import cli
-from app.services.trading.config import BotConfig
+from app.services.trading.config import LIVE, BotConfig
 from app.services.trading.planner import (
     Asset,
     ClosedOrder,
@@ -176,6 +176,7 @@ def test_one_entry_per_day_blocks_rebuy_after_stop_out():
     assert acts(make_plan(st, BotConfig()), "buy")
     plan = make_plan(st, BotConfig(one_entry_per_day=True))
     assert acts(plan, "buy") == [] and "already entered today" in reason(plan, "AAA")
+    assert LIVE.one_entry_per_day
 
 
 def test_news_flip_closes_position_and_cancels_its_bracket_legs():

@@ -133,6 +133,7 @@ LIVE = replace(
     DEFAULT,
     entry_kinds=frozenset({"nl"}),  # only buy on good news (no shorts, momentum, dip, fade, crypto)
     skip_leveraged_etfs=True,  # no 2x/3x funds
+    one_entry_per_day=True,  # no same-day re-buy (SLGL x3 on 2026-12-01; 12-mo test: no change)
     stop_atr_mult=1.0,  # stops 1x daily ATR away ...
     max_stop_pct=8.0,  # ... at most 8%; risk per trade stays 1%, so positions are smaller
 )
