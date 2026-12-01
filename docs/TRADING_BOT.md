@@ -244,6 +244,25 @@ Cost control (owner's budget: $30/month Anthropic limit, 2026-11-30):
 - any problem (no key, API error, declined, odd answer) means the rules decide alone, exactly
   as before. Dry runs never call Claude.
 
+## Daily social buzz (2026-12-01, `buzz.py`, `.github/workflows/buzz.yml`)
+
+Owner's choice: a once-a-day buzz check, paper account only, fed to the AI analyst.
+
+- Every weekday at about 7:17 AM New York time, the "Daily buzz check" workflow picks up to 20
+  stocks the bot is likely to touch (open positions, symbols traded in the last 5 days, most
+  active, biggest movers) and runs the reviewed last30days engine (`.claude/skills/last30days`)
+  on each, using only free sources: StockTwits, Reddit, Polymarket, Hacker News (last 7 days).
+- Briefs are kept in the `atlas-buzz-` cache. The 5-minute bot restores it, and the analyst sees
+  a symbol's brief as `social_buzz` when that symbol is proposed. Briefs older than 36 hours are
+  ignored. The analyst status line says "social buzz for N of M".
+- The analyst can still only shrink or reject trades, so buzz can never add or enlarge one.
+- last30days runs with a clean environment and a throwaway home folder: no Alpaca, Anthropic or
+  other keys, no saved logins.
+- Not in the backtest: social posts from the past can't be replayed. Judge it on the paper account
+  by comparing analyst decisions with and without buzz over a few weeks.
+- Settings (repository variables): `ATLAS_BUZZ_MAX_SYMBOLS`, `ATLAS_BUZZ_DAYS`,
+  `ATLAS_BUZZ_SOURCES`. To turn it off, disable the "Daily buzz check" workflow.
+
 ## Data sources and coverage (2026-11-29)
 
 - **Stocks scanned per run:** up to 100. Symbols with scored news go first, then Alpaca's 50

@@ -83,3 +83,4 @@ def _no_live_news_feeds(monkeypatch, tmp_path):
     monkeypatch.setenv("ATLAS_RSS_SOURCES", "none")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("ATLAS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("ATLAS_BUZZ_FILE", str(tmp_path / "buzz" / "buzz.json"))

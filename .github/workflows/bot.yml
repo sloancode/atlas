@@ -58,6 +58,14 @@ jobs:
           path: ~/.cache/atlas/state
           key: atlas-state-${{ github.run_id }}
           restore-keys: atlas-state-
+      # Today's social buzz briefs from the daily buzz check (buzz.yml), read by the analyst.
+      - name: Restore buzz
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/atlas/buzz
+          key: atlas-buzz-${{ github.run_id }}
+          restore-keys: atlas-buzz-
       - name: Run the bot (paper account)
         env:
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
