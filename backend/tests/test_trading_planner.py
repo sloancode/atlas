@@ -284,6 +284,12 @@ def test_cli_end_to_end(tmp_path, capsys):
     ]
     assert cli.main(argv) == 0
     out = json.loads(capsys.readouterr().out)
+    # cli uses config.LIVE (owner's switch 2026-12-01): only good-news buys open positions.
+    assert not out["actions"]
+    assert any(s["symbol"] == "AAA" and "switched off" in s["reason"] for s in out["skipped"])
+    paths["news"].write_text(json.dumps({"AAA": {"score": 2, "why": "beats estimates"}}))
+    assert cli.main(argv) == 0
+    out = json.loads(capsys.readouterr().out)
     [a] = out["actions"]
     assert a["action"] == "buy" and a["symbol"] == "AAA" and a["qty"] == 235
     assert any(s["symbol"] == "OLD" and "stale" in s["reason"] for s in out["skipped"])
@@ -520,3 +526,30 @@ def test_drawdown_reset_date_drops_older_history():
     assert st.equity_history == [100_000.0, 84_000.0, 88_000.0]
     st, _ = cli.state_from_responses(**kw, drawdown_reset=datetime(2026, 11, 4).date())
     assert st.equity_history == [88_000.0]
+
+
+# ---------- config.LIVE: owner's switch 2026-12-01 ----------
+
+
+def test_live_rules_only_open_good_news_buys():
+    from app.services.trading.config import LIVE
+
+    plan = make_plan(state({"AAA": up_snap(), "BBB": down_snap()}), LIVE)
+    assert not acts(plan, "buy") and not acts(plan, "short")
+    assert "switched off" in reason(plan, "AAA")
+    plan = make_plan(state({"AAA": up_snap()}, news={"AAA": NewsScore(2, "beats")}), LIVE)
+    [a] = acts(plan, "buy")
+    assert a.client_order_id.split("-")[2] == "nl"
+
+
+def test_live_rules_skip_leveraged_funds_and_use_wider_stops():
+    from app.services.trading.config import LIVE
+
+    news = {"SOXL": NewsScore(2, "x"), "AAA": NewsScore(2, "y")}
+    plan = make_plan(state({"SOXL": up_snap(), "AAA": up_snap()}, news=news), LIVE)
+    assert "leveraged" in reason(plan, "SOXL")
+    [live] = acts(plan, "buy")
+    [old] = acts(make_plan(state({"AAA": up_snap()}, news={"AAA": NewsScore(2, "y")})), "buy")
+    live_dist = abs(live.take_profit_limit_price - live.stop_loss_stop_price)
+    old_dist = abs(old.take_profit_limit_price - old.stop_loss_stop_price)
+    assert live_dist > old_dist

@@ -54,7 +54,7 @@ from typing import Any
 import pandas as pd
 
 from app.services.trading import strategies
-from app.services.trading.config import DEFAULT, BotConfig
+from app.services.trading.config import DEFAULT, LEVERAGED_ETFS, LIVE, BotConfig
 from app.services.trading.learning import learn, trades_from_orders
 from app.services.trading.news import PRICE_WORDS, score_articles
 from app.services.trading.planner import (
@@ -634,14 +634,6 @@ class Market:
 # ---------- the replay ----------
 
 
-# Leveraged / inverse ETFs (2x-3x daily): they can jump 20-40% overnight on a 7-13% index move.
-LEVERAGED_ETFS = frozenset(
-    "TQQQ SQQQ SOXL SOXS UPRO SPXU SPXL SPXS TNA TZA LABU LABD FAS FAZ TECL TECS FNGU FNGD "
-    "NVDL NVDS TSLL TSLQ TSLZ MSTU MSTX MSTZ CONL NAIL UVXY SVXY UCO SCO BOIL KOLD YINN YANG "
-    "QLD SSO TMF TMV DPST URTY SDOW UDOW SPXL GUSH DRIP JNUG JDST NUGT DUST AMDL BITX ETHU".split()
-)
-
-
 @dataclass(frozen=True)
 class Variant:
     """A what-if change to test on the same data (not live rules until moved into the planner).
@@ -662,12 +654,17 @@ class Variant:
     no_leveraged: bool = False
     only_kinds: frozenset[str] | None = None
     skip_kinds: frozenset[str] | None = None
-    cfg_changes: tuple[tuple[str, float], ...] = ()
+    cfg_changes: tuple[tuple[str, Any], ...] = ()
     clean_news: bool = False
     trend_filter: bool = False
 
 
 WIDE_STOPS = (("stop_atr_mult", 1.0), ("max_stop_pct", 8.0))
+# The rules before the owner's 2026-12-01 switch (every signal kind, 3x funds, 0.5x ATR stops).
+OLD_RULES = tuple(
+    (f, getattr(DEFAULT, f))
+    for f in ("stop_atr_mult", "max_stop_pct", "entry_kinds", "skip_leveraged_etfs")
+)
 MOMENTUM = frozenset({"ml", "ms"})
 TREND_DAYS = 20
 
@@ -686,6 +683,9 @@ VARIANTS = {
     v.name: v
     for v in (
         Variant(),
+        # Since 2026-12-01 "baseline" is the live rules (good-news buys, no 3x, wide stops);
+        # the what-ifs below change those live rules, except old_rules.
+        Variant("old_rules", "Rules before Dec 1, 2026", cfg_changes=OLD_RULES),
         Variant("flat_overnight", "Close all stocks before 4 PM", flat_overnight=True),
         Variant("no_leveraged", "No 3x leveraged funds", no_leveraged=True),
         Variant("news_long_only", "Only good-news buys", only_kinds=frozenset({"nl"})),
@@ -1061,6 +1061,7 @@ _ARGS: Any = None
 def _run_one(name: str) -> dict:
     return run_backtest(
         _DATA,
+        cfg=LIVE,  # the rules the automatic runner trades with
         step_minutes=_ARGS.step,
         stock_slippage_bps=_ARGS.stock_slippage_bps,
         crypto_slippage_bps=_ARGS.crypto_slippage_bps,

@@ -175,6 +175,12 @@ def plan_crypto(
         if pair in recent_crypto:
             plan.skipped.append({"symbol": pair, "reason": "traded recently"})
             continue
+        kind = "cn" if score >= cfg.min_news_score else "cb"  # for learning.py
+        if cfg.entry_kinds is not None and kind not in cfg.entry_kinds:
+            plan.skipped.append(
+                {"symbol": pair, "reason": "crypto buys are switched off (config.entry_kinds)"}
+            )
+            continue
         why = ", ".join(
             x
             for x in (
@@ -186,7 +192,6 @@ def plan_crypto(
             )
             if x
         )
-        kind = "cn" if score >= cfg.min_news_score else "cb"  # for learning.py
         mult = st.size_mult.get(kind, 1.0)
         strength = (2 * score + int(breakout)) * mult
         story = story_of(news[pair]) if score >= cfg.min_news_score else ""

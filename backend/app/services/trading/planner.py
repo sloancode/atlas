@@ -33,7 +33,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from app.services.market.indicators import atr
-from app.services.trading.config import DEFAULT, BotConfig
+from app.services.trading.config import DEFAULT, LEVERAGED_ETFS, BotConfig
+from app.services.trading.learning import KINDS
 from app.services.trading.learning import kind_of as _kind_of
 
 ET = ZoneInfo("America/New_York")
@@ -573,6 +574,9 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
                 {"symbol": sym, "reason": f"traded in the last {cfg.cooldown_minutes} min"}
             )
             continue
+        if cfg.skip_leveraged_etfs and sym in LEVERAGED_ETFS:
+            plan.skipped.append({"symbol": sym, "reason": "leveraged fund (not traded)"})
+            continue
         signals.append(sig)
 
     def code(sig: Signal) -> str:  # signal kind for learning.py
@@ -614,6 +618,8 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             reason = f"max {cfg.max_entries_per_story} new trades per story this run"
         qty = 0
         kind = code(sig)
+        if not reason and cfg.entry_kinds is not None and kind not in cfg.entry_kinds:
+            reason = f"{KINDS.get(kind, kind)} is switched off (config.entry_kinds)"
         mult = st.size_mult.get(kind, 1.0)
         alloc = st.allocation.get(kind) or {}
         if not reason and mult <= 0:

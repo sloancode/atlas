@@ -28,7 +28,7 @@ import httpx
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
 from app.services.trading import analyst, edgar, regime, rss
 from app.services.trading.cli import parse_daily, state_from_responses
-from app.services.trading.config import DEFAULT, BotConfig
+from app.services.trading.config import DEFAULT, LIVE, BotConfig
 from app.services.trading.news import score_articles
 from app.services.trading.planner import ET, Action, PlannerError, make_plan
 
@@ -654,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
             os.environ.get("ALPACA_API_KEY_ID", ""), os.environ.get("ALPACA_API_SECRET_KEY", "")
         )
         try:
-            report = run(b, dry_run=args.dry_run)
+            report = run(b, dry_run=args.dry_run, cfg=LIVE)
         finally:
             b.close()
     except (EngineError, PlannerError, KeyError, ValueError, TypeError) as exc:

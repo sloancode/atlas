@@ -12,6 +12,16 @@ bigger positions; trade crypto around the clock; always be ready when a trade sh
 position gets a stop-loss and a take-profit. **Fixed code** (`backend/app/services/trading/`)
 decides which trades pass, how big they are, and where the stops and targets go.
 
+### Current rules (owner's switch, 2026-12-01)
+
+The automatic runner trades with `config.LIVE`: it **only opens buys on good news** (no shorts,
+momentum, dip-buy, fade or crypto entries), **never trades 2x/3x leveraged funds**, and puts stops
+**1x the daily ATR** away (at most 8%), still risking 1% per trade. Positions opened under the old
+rules are still managed and closed normally. In the 12-month backtest (Dec 2025 to Nov 2026) these
+rules made +19.8% (worst drop 7.2%) against -37.7% for the old rules and +8.3% for SPY, but they were
+flat in the last 4 months, so they still have to prove themselves on paper. To compare, run
+**Actions -> Backtest (long)** with what-ifs `baseline,old_rules`.
+
 ## How it runs: automatic runner every 5 minutes
 
 > **Faster option (2026-12-01):** the bot can also run non-stop on a free server, doing a cycle
