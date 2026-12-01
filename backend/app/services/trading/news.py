@@ -131,7 +131,7 @@ def score_articles(
         if not symbols or len(symbols) > 3:
             continue
         headline = str(a.get("headline") or "")
-        key = a.get("id")
+        key = (a.get("id"), ignore) if a.get("id") is not None else None
         if cache is not None and key is not None and key in cache:
             s = cache[key]
         else:

@@ -363,3 +363,12 @@ def test_crypto_bars_slices_do_not_copy_the_whole_timeline():
     out = m.crypto_bars(t0 + timedelta(hours=250))["BTC/USD"]
     assert len(out) == 120
     assert not out.attrs
+
+
+def test_news_cache_keeps_scores_per_ignore_setting():
+    from app.services.trading.news import PRICE_WORDS, score_articles
+
+    art = [{"id": 1, "symbols": ["XYZ"], "headline": "XYZ soars after upgrade"}]
+    cache: dict = {}
+    assert score_articles(art, cache, PRICE_WORDS)["XYZ"]["score"] == 1
+    assert score_articles(art, cache)["XYZ"]["score"] == 2
