@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.trading import analyst, engine
+from app.services.trading.config import LIVE
 from app.services.trading.planner import ET, PlannerError
 
 NEWS_STREAM_URL = "wss://stream.data.alpaca.markets/v1beta1/news"
@@ -308,7 +309,7 @@ def one_cycle(key: str, secret: str, dry_run: bool, why: str) -> dict:
     try:
         b = engine.PaperBroker(key, secret)
         try:
-            report = engine.run(b, dry_run=dry_run, now=now)
+            report = engine.run(b, dry_run=dry_run, now=now, cfg=LIVE)
         finally:
             b.close()
     except (engine.EngineError, PlannerError, KeyError, ValueError, TypeError) as exc:
