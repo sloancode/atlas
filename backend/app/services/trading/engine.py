@@ -26,11 +26,11 @@ from typing import Any
 import httpx
 
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
-from app.services.trading import analyst, edgar, rss
-from app.services.trading.cli import state_from_responses
+from app.services.trading import analyst, edgar, regime, rss
+from app.services.trading.cli import parse_daily, state_from_responses
 from app.services.trading.config import DEFAULT, BotConfig
 from app.services.trading.news import score_articles
-from app.services.trading.planner import Action, PlannerError, make_plan
+from app.services.trading.planner import ET, Action, PlannerError, make_plan
 
 ALLOWED_HOSTS = (ALPACA_PAPER_BASE_URL, ALPACA_DATA_BASE_URL)
 MAX_CANDIDATES = 100  # stocks scanned per run (one snapshot call, one daily-bars page)
@@ -381,6 +381,41 @@ def screen(snaps: dict, keep: set[str], cfg: BotConfig) -> tuple[dict, list[dict
     return out, dropped
 
 
+def market_regime(b: PaperBroker, now: datetime) -> dict:
+    """Market health (regime.py) from SPY/QQQ/sector ETF daily bars, cached for the day.
+    Read-only context for the analyst; any failure just leaves it out."""
+    today = now.astimezone(ET).date()
+    cache = analyst.state_dir() / "regime.json"
+    try:
+        saved = json.loads(cache.read_text())
+        if saved.get("date") == str(today) and saved.get("regime"):
+            return saved["regime"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        bars = b.paged(
+            "/v2/stocks/bars",
+            {
+                "symbols": ",".join(regime.REGIME_SYMBOLS),
+                "timeframe": "1Day",
+                "feed": data_feed(),
+                "adjustment": "all",
+                "limit": 10000,
+                "start": (now - timedelta(days=regime.LOOKBACK_CALENDAR_DAYS)).strftime("%Y-%m-%d"),
+            },
+        )
+        result = regime.assess(parse_daily({"bars": bars}, today))
+    except Exception as exc:  # noqa: BLE001 - optional context, never blocks trading
+        return {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+    if result:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"date": str(today), "regime": result}))
+        except OSError:
+            pass
+    return result
+
+
 def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     data = broker_state(b, now)
     clock = b.get(ALPACA_PAPER_BASE_URL, "/v2/clock")
@@ -392,6 +427,7 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
     data["crypto_pairs"] = pairs
     data["crypto_bars"] = {"bars": bars}
     data["market_open"] = bool(clock.get("is_open"))
+    data["market_regime"] = market_regime(b, now)
     if not data["market_open"]:
         return data
     held = [p["symbol"] for p in data["positions"] if p.get("asset_class") != "crypto"]
@@ -548,6 +584,9 @@ def run(
         "ran_at": now.isoformat(timespec="seconds"),
         "market_open": data["market_open"],
         "news_sources": data["news_sources"],
+        "market_regime": regime.one_line(data.get("market_regime") or {})
+        if not (data.get("market_regime") or {}).get("error")
+        else data["market_regime"]["error"],
         "news_scores": data["news"],
         "crypto_universe": data["crypto_universe"],
         "crypto_pairs": list(cfg.crypto_pairs),
