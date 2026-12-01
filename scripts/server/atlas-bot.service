@@ -1,0 +1,21 @@
+# Installed by scripts/server/setup.sh (placeholders @...@ are filled in there).
+[Unit]
+Description=ATLAS paper trading bot (always-on server mode)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=@USER@
+WorkingDirectory=@ROOT@/backend
+# Alpaca PAPER keys and optional settings; readable by root only (chmod 600).
+EnvironmentFile=/etc/atlas/atlas.env
+Environment=HOME=@HOME@
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@ROOT@/backend/.venv/bin/python -m app.services.trading.server --paper
+Restart=always
+RestartSec=30
+# Let a cycle that is placing orders finish before stopping.
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

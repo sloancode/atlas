@@ -1,0 +1,9 @@
+# Installed by scripts/server/setup.sh. Pulls new code from main and restarts the bot if it changed.
+[Unit]
+Description=ATLAS: update from GitHub main
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@ROOT@/scripts/server/update.sh
