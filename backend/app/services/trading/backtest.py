@@ -56,7 +56,7 @@ import pandas as pd
 from app.services.trading import strategies
 from app.services.trading.config import DEFAULT, BotConfig
 from app.services.trading.learning import learn, trades_from_orders
-from app.services.trading.news import score_articles
+from app.services.trading.news import PRICE_WORDS, score_articles
 from app.services.trading.planner import (
     ET,
     Action,
@@ -69,7 +69,7 @@ from app.services.trading.planner import (
     State,
     make_plan,
 )
-from app.services.trading.scorecard import Costs, build, to_markdown
+from app.services.trading.scorecard import Costs, build, max_drawdown_pct, to_markdown
 
 # Liquid stocks and ETFs that regularly show up in Alpaca's most-active / movers lists.
 DEFAULT_UNIVERSE = (
@@ -146,6 +146,7 @@ def fetch_data(
             "sort": "asc",
         },
         "news",
+        max_pages=50_000,  # ~80k articles per 2 months: a year is ~10,000 pages of 50
     )
     data["news"] = [
         {k: a.get(k) for k in ("id", "created_at", "symbols", "headline", "summary")} for a in news
@@ -546,6 +547,7 @@ class Market:
         self.news = news
         self.news_t = [_dt(a["created_at"]) for a in news]
         self.news_cache: dict = {}
+        self.news_ignore: frozenset[str] = frozenset()  # what-if "clean_news"
         self.trading_days = sorted({d for s in self.days.values() for d in s})
         self._daily_cache: dict[tuple[str, date], pd.DataFrame] = {}
 
@@ -588,7 +590,7 @@ class Market:
     def news_scores(self, now: datetime) -> dict[str, NewsScore]:
         lo = bisect.bisect_right(self.news_t, now - NEWS_LOOKBACK)
         hi = bisect.bisect_right(self.news_t, now)
-        scored = score_articles(self.news[lo:hi], self.news_cache)
+        scored = score_articles(self.news[lo:hi], self.news_cache, self.news_ignore)
         return {
             s.upper(): NewsScore(v["score"], str(v.get("why", ""))[:120]) for s, v in scored.items()
         }
@@ -612,6 +614,11 @@ class Variant:
     flat_overnight   close every stock position at 15:50 ET (crypto keeps trading 24/7)
     no_leveraged     never trade LEVERAGED_ETFS
     only_kinds       open only these signal kinds (learning.KINDS codes), e.g. {"nl"}
+    skip_kinds       never open these signal kinds, e.g. {"ml", "ms"}
+    cfg_changes      BotConfig fields to change, e.g. (("stop_atr_mult", 1.0),)
+    clean_news       ignore news.PRICE_WORDS (words that only describe a price move)
+    trend_filter     stock buys only if SPY closed above its 20-day average the day before,
+                     shorts only if below (no filter when SPY data is missing)
     """
 
     name: str = "baseline"
@@ -619,6 +626,25 @@ class Variant:
     flat_overnight: bool = False
     no_leveraged: bool = False
     only_kinds: frozenset[str] | None = None
+    skip_kinds: frozenset[str] | None = None
+    cfg_changes: tuple[tuple[str, float], ...] = ()
+    clean_news: bool = False
+    trend_filter: bool = False
+
+
+WIDE_STOPS = (("stop_atr_mult", 1.0), ("max_stop_pct", 8.0))
+MOMENTUM = frozenset({"ml", "ms"})
+TREND_DAYS = 20
+
+
+def spy_trend(m: Market, day: date) -> str | None:
+    """'up' if SPY's last close before `day` is above its 20-day average, 'down' if below."""
+    prior = m.prior_daily("SPY", day)
+    if prior is None or len(prior) < TREND_DAYS:
+        return None
+    closes = prior["close"].tail(TREND_DAYS)
+    last, avg = float(closes.iloc[-1]), float(closes.mean())
+    return "up" if last > avg else "down" if last < avg else None
 
 
 VARIANTS = {
@@ -635,17 +661,37 @@ VARIANTS = {
             no_leveraged=True,
             only_kinds=frozenset({"nl"}),
         ),
+        # 2026-12-01 ideas from the first backtest (thread "Find ways to make the bot better")
+        Variant("wide_stops", "Stops twice as wide", cfg_changes=WIDE_STOPS),
+        Variant("no_chase", "No momentum (chasing) trades", skip_kinds=MOMENTUM),
+        Variant("clean_news", "Ignore price words in news", clean_news=True),
+        Variant("trend_filter", "Trade with the market's trend", trend_filter=True),
+        Variant(
+            "all_four",
+            "All four new ideas together",
+            cfg_changes=WIDE_STOPS,
+            skip_kinds=MOMENTUM,
+            clean_news=True,
+            trend_filter=True,
+        ),
     )
 }
 FLATTEN_AT = (15, 50)
 
 
-def _apply_variant(v: Variant, actions: list[Action], sim: Sim, et: datetime, prefix: str):
+def _apply_variant(
+    v: Variant, actions: list[Action], sim: Sim, et: datetime, prefix: str, m: Market
+):
     out = []
+    trend = spy_trend(m, et.date()) if v.trend_filter else None
     for a in actions:
         if a.action in ("buy", "short", "crypto_buy"):
             kind = (a.client_order_id or "").removeprefix(f"{prefix}-entry-").split("-", 1)[0]
             if v.only_kinds is not None and kind not in v.only_kinds:
+                continue
+            if v.skip_kinds is not None and kind in v.skip_kinds:
+                continue
+            if (a.action == "buy" and trend == "down") or (a.action == "short" and trend == "up"):
                 continue
             if v.no_leveraged and a.symbol in LEVERAGED_ETFS:
                 continue
@@ -689,12 +735,19 @@ def run_backtest(
     costs: Costs = Costs(),
     max_candidates: int = 100,
     variant: Variant = Variant(),
+    check_from: datetime | None = None,
     log=lambda m: print(m, file=sys.stderr),
 ) -> dict:
     from app.services.trading.engine import _stock_like
 
     m = Market(data)
-    cfg = replace(cfg, crypto_pairs=tuple(p for p in cfg.crypto_pairs if p in m.crypto))
+    if variant.clean_news:
+        m.news_ignore = PRICE_WORDS
+    cfg = replace(
+        cfg,
+        crypto_pairs=tuple(p for p in cfg.crypto_pairs if p in m.crypto),
+        **dict(variant.cfg_changes),
+    )
     sim = Sim(start_equity, stock_slippage_bps / 1e4, crypto_slippage_bps / 1e4, costs)
     start, end = _dt(data["start"]), _dt(data["end"])
     t = start.replace(second=0, microsecond=0)
@@ -830,7 +883,7 @@ def run_backtest(
                 learning=learning,
             )
             plan = make_plan(st, cfg)
-            plan.actions = _apply_variant(variant, plan.actions, sim, et, cfg.order_prefix)
+            plan.actions = _apply_variant(variant, plan.actions, sim, et, cfg.order_prefix, m)
             for a in plan.actions:
                 sim.place(a, t)
             actions += len(plan.actions)
@@ -873,8 +926,43 @@ def run_backtest(
         "signals_blocked_by": dict(sorted(skipped_reasons.items(), key=lambda kv: -kv[1])[:8]),
     }
     card["equity_curve"] = [(d.isoformat(), round(e, 2)) for d, e in curve]
+    if check_from is None:  # tune on the first two thirds, check on the last third
+        check_from = (start + (end - start) * 2 / 3).replace(hour=0, minute=0, second=0)
+    card["backtest"]["check_from"] = check_from.isoformat()
+    card["periods"] = period_stats(card, check_from)
     log(f"done: {decisions} decisions, {len(sim.fills)} fills, {len(trades)} trades")
     return card
+
+
+def _period(trades: list[dict], curve: list[tuple[str, float]]) -> dict:
+    pnls = [float(t["pnl"]) for t in trades]
+    won, lost = sum(p for p in pnls if p > 0), -sum(p for p in pnls if p < 0)
+    eq = [float(e) for _, e in curve]
+    return {
+        "start": curve[0][0] if curve else None,
+        "end": curve[-1][0] if curve else None,
+        "return_pct": round((eq[-1] / eq[0] - 1) * 100, 4) if len(eq) >= 2 and eq[0] else 0.0,
+        "max_drawdown_pct": round(max_drawdown_pct(eq), 2),
+        "trades": len(pnls),
+        "win_rate_pct": round(100 * sum(p > 0 for p in pnls) / len(pnls), 1) if pnls else 0,
+        "pnl": round(sum(pnls), 2),
+        "profit_factor": round(won / lost, 2) if lost > 0 else None,
+    }
+
+
+def period_stats(card: dict, check_from: datetime) -> dict:
+    """Split a result into the tune period (before check_from) and the check period (after).
+
+    The first equity point of the check period also ends the tune period, so the two returns chain.
+    """
+    curve = [(str(d), e) for d, e in card["equity_curve"]]
+    check_curve = [(d, e) for d, e in curve if _dt(d) >= check_from]
+    tune_curve = [(d, e) for d, e in curve if _dt(d) < check_from] + check_curve[:1]
+    trades = card["trade_log"]
+    return {
+        "tune": _period([t for t in trades if _dt(t["closed_at"]) < check_from], tune_curve),
+        "check": _period([t for t in trades if _dt(t["closed_at"]) >= check_from], check_curve),
+    }
 
 
 def report_markdown(card: dict) -> str:
@@ -924,6 +1012,11 @@ def _run_one(name: str) -> dict:
         stock_slippage_bps=_ARGS.stock_slippage_bps,
         crypto_slippage_bps=_ARGS.crypto_slippage_bps,
         variant=VARIANTS[name],
+        check_from=(
+            datetime.fromisoformat(_ARGS.check_from).replace(tzinfo=ET).astimezone(UTC)
+            if _ARGS.check_from
+            else None
+        ),
     )
 
 
@@ -944,7 +1037,43 @@ def comparison_markdown(cards: list[dict]) -> str:
             + f" | {c['max_drawdown_pct']:.1f}% | {c['trades']} | {c['win_rate_pct']:g}% | "
             f"{_m(c['avg_win'])} / {_m(abs(c['avg_loss']))} | {pf} |"
         )
+    withp = [c for c in cards if c.get("periods")]
+    if withp:
+        cf = withp[0]["backtest"]["check_from"][:10]
+        for key, title in (
+            ("tune", f"Tune period (before {cf})"),
+            ("check", f"Check period (from {cf}): an idea only counts if it also helps here"),
+        ):
+            L += [
+                "",
+                f"### {title}",
+                "",
+                "| What-if | Return | Max drawdown | Trades | Win rate | P&L | Profit factor |",
+                "|---|---|---|---|---|---|---|",
+            ]
+            for c in withp:
+                p = c["periods"][key]
+                pf = "n/a" if p["profit_factor"] is None else p["profit_factor"]
+                L.append(
+                    f"| {c['backtest']['variant_label']} | {p['return_pct']:+.2f}% | "
+                    f"{p['max_drawdown_pct']:.1f}% | {p['trades']} | {p['win_rate_pct']:g}% | "
+                    f"{_m(p['pnl'])} | {pf} |"
+                )
     return "\n".join(L) + "\n"
+
+
+def compare_folder(folder: Path) -> str | None:
+    """Comparison table from every report.json under `folder` (one per what-if job)."""
+    order = list(VARIANTS)
+    cards = [json.loads(f.read_text()) for f in sorted(folder.rglob("report.json"))]
+    if not cards:
+        return None
+    cards.sort(
+        key=lambda c: (
+            order.index(c["backtest"]["variant"]) if c["backtest"]["variant"] in order else 99
+        )
+    )
+    return comparison_markdown(cards)
 
 
 def _write_outputs(card: dict, out: Path) -> None:
@@ -982,6 +1111,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-crypto", action="store_true")
     ap.add_argument("--data", help="Use data saved earlier with --save-data (no download)")
     ap.add_argument("--save-data", help="Save the downloaded data here (JSON)")
+    ap.add_argument(
+        "--download-only", action="store_true", help="Only download (needs --save-data)"
+    )
+    ap.add_argument(
+        "--check-from", help="First day of the check period, YYYY-MM-DD (default: last third)"
+    )
+    ap.add_argument("--compare", help="Print one comparison of every report.json in this folder")
     ap.add_argument("--out", default="backtest-out", help="Folder for report.md / report.json")
     ap.add_argument(
         "--variants",
@@ -989,6 +1125,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Comma-separated what-ifs on the same data, or 'all': " + ", ".join(VARIANTS),
     )
     args = ap.parse_args(argv)
+    if args.compare:
+        md = compare_folder(Path(args.compare))
+        if md is None:
+            print(f"No report.json found under {args.compare}")
+            return 2
+        (Path(args.compare) / "comparison.md").write_text(md)
+        print(md)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as fh:
+                fh.write(md + "\n")
+        return 0
+    if args.download_only and not args.save_data:
+        print("--download-only needs --save-data")
+        return 2
     names = list(VARIANTS) if args.variants == "all" else args.variants.split(",")
     unknown = [n for n in names if n not in VARIANTS]
     if unknown:
@@ -1030,6 +1181,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.save_data:
             Path(args.save_data).parent.mkdir(parents=True, exist_ok=True)
             Path(args.save_data).write_text(json.dumps(data))
+        if args.download_only:
+            print(f"Saved data to {args.save_data}")
+            return 0
     global _DATA, _ARGS
     _DATA, _ARGS = data, args
     if len(names) == 1:
