@@ -709,6 +709,21 @@ VARIANTS = {
             clean_news=True,
             trend_filter=True,
         ),
+        # 2026-12-01 combos of what helped in BOTH the tune and the check period of the 12-month run
+        Variant(
+            "best_mix",
+            "No 3x funds + wide stops + no chasing",
+            no_leveraged=True,
+            cfg_changes=WIDE_STOPS,
+            skip_kinds=MOMENTUM,
+        ),
+        Variant(
+            "news_long_wide",
+            "Good-news buys + no 3x funds + wide stops",
+            no_leveraged=True,
+            only_kinds=frozenset({"nl"}),
+            cfg_changes=WIDE_STOPS,
+        ),
     )
 }
 FLATTEN_AT = (15, 50)
