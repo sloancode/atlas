@@ -333,3 +333,20 @@ def test_download_retries_after_rate_limit():
 
     with pytest.raises(EngineError):
         _get_with_retry(Bad(), "x", "/p", {}, lambda m: None, waits=(0,))
+
+
+def test_data_download_retries_after_rate_limit():
+    from app.services.trading.backtest import _get_retry
+    from app.services.trading.engine import EngineError
+
+    calls, waits = [], []
+
+    class B:
+        def get(self, base, path, params):
+            calls.append(path)
+            if len(calls) < 3:
+                raise EngineError(f"Alpaca GET {path} failed (HTTP 429).")
+            return {"ok": True}
+
+    assert _get_retry(B(), "x", "/news", {}, sleep=waits.append) == {"ok": True}
+    assert len(calls) == 3 and waits == [5, 10]
