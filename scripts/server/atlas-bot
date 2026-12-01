@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Helper for the always-on ATLAS bot. Installed as /usr/local/bin/atlas-bot by setup.sh.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+OWNER="$(stat -c %U "$ROOT")"
+HOME_DIR="$(getent passwd "$OWNER" | cut -d: -f6)"
+case "${1:-help}" in
+  logs)     sudo journalctl -u atlas-bot -f -n 50 ;;
+  status)   systemctl status atlas-bot --no-pager -n 0 || true
+            echo; echo "Last cycle:"; cat "$HOME_DIR/.cache/atlas/state/server_heartbeat.json" 2>/dev/null \
+              | python3 -m json.tool 2>/dev/null || echo "  (none yet)"
+            echo; echo "Code: $(git -C "$ROOT" log -1 --format='%h %s (%cr)')" ;;
+  stop)     sudo systemctl stop atlas-bot && echo "Stopped. Open orders and positions stay as they are." ;;
+  start)    sudo systemctl start atlas-bot && echo "Started." ;;
+  restart)  sudo systemctl restart atlas-bot && echo "Restarted." ;;
+  settings) sudo "${EDITOR:-nano}" /etc/atlas/atlas.env && sudo systemctl restart atlas-bot && echo "Saved and restarted." ;;
+  keys)     bash "$ROOT/scripts/server/setup.sh" --keys ;;
+  update)   sudo systemctl start atlas-update.service && sudo journalctl -u atlas-update -n 5 --no-pager ;;
+  scorecard) sudo bash -c "set -a; . /etc/atlas/atlas.env; set +a; cd '$ROOT/backend' && .venv/bin/python -m app.services.trading.scorecard --paper" ;;
+  reports)  ls -1 "$HOME_DIR/.cache/atlas/reports" 2>/dev/null | tail -14 ;;
+  *) cat <<'HELP'
+atlas-bot logs       watch the bot live (Ctrl+C to stop watching)
+atlas-bot status     running? last cycle, code version
+atlas-bot stop       pause trading (positions and orders are left alone)
+atlas-bot start      resume
+atlas-bot restart    restart
+atlas-bot settings   edit settings and keys (nano: Ctrl+O Enter to save, Ctrl+X to exit)
+atlas-bot keys       replace the Alpaca keys
+atlas-bot update     pull the newest code from GitHub now
+atlas-bot scorecard  win rate, avg win vs loss, drawdown, vs holding SPY
+atlas-bot reports    list the daily full reports (~/.cache/atlas/reports)
+HELP
+  ;;
+esac

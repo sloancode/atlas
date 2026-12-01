@@ -14,6 +14,11 @@ decides which trades pass, how big they are, and where the stops and targets go.
 
 ## How it runs: automatic runner every 5 minutes
 
+> **Faster option (2026-12-01):** the bot can also run non-stop on a free server, doing a cycle
+> every 60 seconds and within seconds of a new headline or fill (Alpaca live streams). Same
+> rules; only the timing changes. Setup: [SERVER.md](SERVER.md). Run only one of the two: when
+> the server is on, disable this workflow and the cron-job.org timer.
+
 `.github/workflows/bot.yml` runs `python -m app.services.trading.engine --paper` on GitHub
 Actions every 5 minutes, day and night (GitHub sometimes starts scheduled runs a few minutes
 late). Each run:
