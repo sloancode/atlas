@@ -63,7 +63,7 @@ crypto, options, futures, dividend and long-term investing skills, and the autho
 
 `last30days/` is copied from [mvanhorn/last30days-skill](https://github.com/mvanhorn/last30days-skill)
 at commit `28fc8d4f40f8a9b53278e562075b78fe333ee417` (v4.8.1, MIT, see `THIRD_PARTY_LICENSE_last30days.txt`).
-Left out: the demo images/audio in `assets/` and the plugin's Stop hook (only the skill folder was copied).
+Left out: the demo images/audio in `assets/`, the plugin's Stop hook, and the maintainer-only scripts that upstream's own build excludes (build-skill.sh, compare.sh, verify_v3.py, test-*).
 
 What it does: searches what people said about a topic in the last 30 days (Reddit, StockTwits bullish/bearish ratio,
 Polymarket odds, Hacker News, GitHub, and more) and writes a short brief. Useful for checking the "buzz" around a ticker
