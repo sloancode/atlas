@@ -13,6 +13,8 @@
 # GitHub's own schedule is unreliable (it often skips hours), so an outside timer such as
 # cron-job.org should also start this workflow every 5 minutes through workflow_dispatch.
 # See docs/TRADING_BOT.md, "Outside timer".
+# Faster alternative: the always-on server mode (docs/SERVER.md). When the server runs, disable
+# this workflow and the cron-job.org timer so trades aren't doubled.
 # To pause the bot: GitHub -> Actions -> "Paper trading bot" -> "..." -> Disable workflow.
 name: Paper trading bot
 

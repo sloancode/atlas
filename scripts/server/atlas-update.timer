@@ -1,0 +1,11 @@
+# Installed by scripts/server/setup.sh. Keeps the server on the same code as GitHub main.
+[Unit]
+Description=ATLAS: check GitHub for new code every 30 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target
