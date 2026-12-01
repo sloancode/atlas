@@ -244,6 +244,27 @@ Cost control (owner's budget: $30/month Anthropic limit, 2026-11-30):
 - any problem (no key, API error, declined, odd answer) means the rules decide alone, exactly
   as before. Dry runs never call Claude.
 
+## Market health and catalyst checklist for the analyst (2026-12-01, `regime.py`)
+
+Built from the reviewed skills in `.claude/skills` (market-top-detector, ibd-distribution-day-monitor,
+regime-detection, stockbee-episodic-pivot-analyzer, earnings-trade-analyzer).
+
+- Once a day (cached in the bot memory), the engine reads daily bars for SPY, QQQ, IWM and four sector
+  ETFs and works out the market's health: O'Neil distribution days over the last 25 sessions (worst of
+  SPY/QQQ), the index against its 20/50/200-day averages, distance from the 52-week high, and whether
+  utilities + staples are beating tech + consumer discretionary. The run report shows it as one line
+  under `market_regime`.
+- The analyst sees that summary, plus each proposed stock's relative volume today and its move over the
+  20 days before today. Its instructions now include the skills' rules: be stricter with momentum longs
+  in a correction or under heavy distribution, stricter with shorts in a confirmed uptrend, and grade
+  news by catalyst quality (beat-and-raise, FDA, big contract = strong; analyst notes, vague stories =
+  weak; offerings, lawsuits, resignations = red flags), volume confirmation and how extended the stock
+  already was.
+- The analyst still can only shrink or reject trades. Nothing here changes the rules, the stops or the
+  sizing, and none of it runs in the backtest (the analyst isn't replayed). Volume comes from the bot's
+  data feed (IEX by default), so the distribution count is close to, not the same as, the official one.
+- Example (Nov 30, 2026): "pullback below the 50-day; distribution days 7/25; SPY -3.24% vs 50-day".
+
 ## Daily social buzz (2026-12-01, `buzz.py`, `.github/workflows/buzz.yml`)
 
 Owner's choice: a once-a-day buzz check, paper account only, fed to the AI analyst.

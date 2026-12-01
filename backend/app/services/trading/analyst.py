@@ -18,6 +18,9 @@ Settings (environment / GitHub repository secrets and variables):
                               runs (the GitHub workflow keeps this folder in its cache)
 Claude is only called on runs that propose a new entry, at most once per run.
 If today's buzz check (buzz.py, daily) has a brief for a proposed symbol, Claude sees it too.
+Claude also sees the market health (regime.py: distribution days, index trend, defensive
+rotation) and, per stock, relative volume and the 20-day move before today, with checklists
+from the market-top-detector and stockbee-episodic-pivot-analyzer skills in its instructions.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.trading import buzz
+from app.services.trading.planner import ET, _session_fraction
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_BIG_MODEL = "claude-sonnet-5-5"
@@ -68,7 +72,31 @@ Some trades include "social_buzz": a brief made earlier today from Reddit, Stock
 Polymarket and Hacker News posts. Treat it as one weak input: it skews retail and promotional, \
 StockTwits bullish/bearish tags are self-reported, and pumps are common. Use it mainly to spot \
 crowded or already-hyped trades (for example a long into extreme euphoria, or a short against a \
-squeeze crowd), never as a reason on its own to approve. No buzz means no data, not a bad sign."""
+squeeze crowd), never as a reason on its own to approve. No buzz means no data, not a bad sign.
+
+"market" is the overall market health (from O'Neil distribution days and index trends):
+- "correction" or "pullback below the 50-day": most breakouts and momentum longs fail; shrink or \
+reject longs that rely on momentum alone; news longs need a strong catalyst.
+- "uptrend under pressure" (4-5 distribution days) or "heavy" (6+): shrink new longs; be \
+quicker to reject chasing.
+- "confirmed uptrend": shorts fight the tide; reject shorts of strong stocks on vague bad news, \
+and shrink shorts that are not backed by a clearly bad, company-specific event.
+- defensive_minus_growth_20d_pct well above 0 means money is hiding in utilities and staples: \
+an early warning for longs.
+
+For news trades, judge the catalyst like an episodic-pivot trader:
+- Strong: earnings beat with raised guidance, FDA approval or Phase 3 success, a major contract or \
+customer win, regulatory approval. Medium: M&A (upside often capped near the deal price for the \
+target), product launch, partnership. Weak: analyst rating or price-target changes, vague \
+"story" headlines, recaps of moves that already happened.
+- Red flags even when price reacts well: offering or dilution, investigation, lawsuit, executive \
+resignation, downgrade.
+- Confirmation: a strong day-1 move is usually at least 4% with volume well above normal \
+(rel_volume of 2-3x or more). A big move on light volume is suspect.
+- Extension: a stock already up a lot over the prior 20 days (change_20d_before_today_pct) \
+before the news is more likely to fade than a neglected one.
+- The opposite applies to shorts on bad news: strong bad news (guidance cut, failed trial, fraud) \
+with heavy volume, not a stock that is merely down on a weak day."""
 
 SCHEMA = {
     "type": "object",
@@ -208,6 +236,7 @@ def build_context(actions: list, data: dict, state: Any, social: dict | None = N
             "headlines_last_hour": heads,
         }
         snap = state.snapshots.get(sym)
+        daily = state.daily.get(sym)
         if snap is not None:
             item["today"] = {
                 "last": _r(snap.last),
@@ -218,9 +247,18 @@ def build_context(actions: list, data: dict, state: Any, social: dict | None = N
                 if snap.prev_close
                 else None,
             }
-        daily = state.daily.get(sym)
         if daily is not None and len(daily):
             item["daily_closes_last_20"] = [_r(c) for c in daily["close"].tail(20)]
+            closes = daily["close"]
+            if len(closes) > 20:
+                item["change_20d_before_today_pct"] = _r(
+                    (closes.iloc[-1] / closes.iloc[-21] - 1) * 100
+                )
+            if snap is not None and "volume" in daily:
+                avg_vol = float(daily["volume"].tail(20).mean())
+                frac = _session_fraction(state.now.astimezone(ET))
+                if avg_vol > 0:
+                    item["today"]["rel_volume"] = _r(snap.volume / (avg_vol * frac), 1)
         bars = state.crypto_bars.get(sym)
         if bars is not None and len(bars):
             item["hourly_closes_last_24"] = [_r(c, 6) for c in bars["close"].tail(24)]
@@ -238,8 +276,10 @@ def build_context(actions: list, data: dict, state: Any, social: dict | None = N
         }
         for p in state.positions
     ]
+    market = data.get("market_regime") or {}
     return {
         "time_utc": state.now.isoformat(timespec="minutes"),
+        **({"market": market} if market and not market.get("error") else {}),
         "account": {
             "equity": _r(state.equity, 0),
             "day_change_pct": _r((state.equity / state.last_equity - 1) * 100)
