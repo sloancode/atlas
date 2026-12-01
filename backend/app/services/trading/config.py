@@ -5,7 +5,14 @@ patterns, bigger positions, sole goal profit. PAPER ONLY: the $100k Alpaca paper
 training and testing this strategy. Limits below were approved by the owner ("as proposed").
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+# Leveraged / inverse ETFs (2x-3x daily): they can jump 20-40% overnight on a 7-13% index move.
+LEVERAGED_ETFS = frozenset(
+    "TQQQ SQQQ SOXL SOXS UPRO SPXU SPXL SPXS TNA TZA LABU LABD FAS FAZ TECL TECS FNGU FNGD "
+    "NVDL NVDS TSLL TSLQ TSLZ MSTU MSTX MSTZ CONL NAIL UVXY SVXY UCO SCO BOIL KOLD YINN YANG "
+    "QLD SSO TMF TMV DPST URTY SDOW UDOW GUSH DRIP JNUG JDST NUGT DUST AMDL BITX ETHU".split()
+)
 
 
 @dataclass(frozen=True)
@@ -23,6 +30,10 @@ class BotConfig:
     drawdown_latch: bool = True
     min_equity_for_day_trading: float = 26_000.0  # US pattern-day-trader rule needs >= $25k
     allow_short: bool = True
+    # Open new positions only for these signal kinds (learning.KINDS codes); None = every kind.
+    # Other kinds still manage and exit what they already hold. See LIVE below.
+    entry_kinds: frozenset[str] | None = None
+    skip_leveraged_etfs: bool = False  # True: never open LEVERAGED_ETFS
     # --- Universe filters (any US stock that passes) ---
     min_price: float = 5.0
     # Alpaca's free data is the IEX feed, which sees ~2-3% of US volume: $1M/day on IEX is
@@ -113,3 +124,14 @@ class BotConfig:
 
 
 DEFAULT = BotConfig()
+
+# What the automatic runner trades with. Owner's switch, 2026-12-01, after the 12-month backtest
+# (Dec 2025-Nov 2026): these rules made +19.8% (worst drop 7.2%) vs -37.7% for DEFAULT, SPY +8.3%;
+# in the last 4 months alone they were flat (-0.2%), so they must still prove themselves on paper.
+LIVE = replace(
+    DEFAULT,
+    entry_kinds=frozenset({"nl"}),  # only buy on good news (no shorts, momentum, dip, fade, crypto)
+    skip_leveraged_etfs=True,  # no 2x/3x funds
+    stop_atr_mult=1.0,  # stops 1x daily ATR away ...
+    max_stop_pct=8.0,  # ... at most 8%; risk per trade stays 1%, so positions are smaller
+)

@@ -145,3 +145,27 @@ def test_main_needs_paper_and_keys(monkeypatch, capsys):
     assert server.main([]) == 2
     assert server.main(["--paper"]) == 2
     assert "not set" in capsys.readouterr().out
+
+
+def test_one_cycle_trades_with_live_rules(monkeypatch, tmp_path):
+    from app.services.trading import engine
+    from app.services.trading.config import LIVE
+
+    seen = {}
+
+    class FakeBroker:
+        def __init__(self, key, secret):
+            pass
+
+        def close(self):
+            pass
+
+    def fake_run(b, dry_run=False, now=None, cfg=None):
+        seen["cfg"] = cfg
+        return {"ran_at": "x"}
+
+    monkeypatch.setattr(engine, "PaperBroker", FakeBroker)
+    monkeypatch.setattr(engine, "run", fake_run)
+    monkeypatch.setenv("ATLAS_REPORT_DIR", str(tmp_path))
+    server.one_cycle("k", "s", True, "test")
+    assert seen["cfg"] is LIVE

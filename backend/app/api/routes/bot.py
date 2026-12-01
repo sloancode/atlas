@@ -15,7 +15,7 @@ from app.core.config import Settings, get_settings
 from app.providers.alpaca import AlpacaPaperClient, AlpacaProvider
 from app.providers.base import ProviderError
 from app.services.trading.cli import JOURNAL, state_from_responses
-from app.services.trading.config import DEFAULT
+from app.services.trading.config import LIVE
 from app.services.trading.planner import PlannerError, make_plan
 
 router = APIRouter(prefix="/api/bot", tags=["bot"])
@@ -52,7 +52,7 @@ def _pick(row: dict, keys: tuple[str, ...]) -> dict:
 
 
 def rules() -> dict:
-    return asdict(DEFAULT)
+    return asdict(LIVE)
 
 
 @router.get("/rules")
@@ -99,7 +99,7 @@ async def overview(settings: Settings = Depends(get_settings)) -> dict:
             now=now,
             paper=True,
         )
-        plan = make_plan(state).to_dict()
+        plan = make_plan(state, LIVE).to_dict()
     except (PlannerError, KeyError, ValueError) as exc:
         plan_error = str(exc)
 

@@ -1,0 +1,152 @@
+# Long backtest (default 12 months): download the data once, replay each what-if in its own
+# parallel job, then print one comparison with a "tune" period and a separate "check" period.
+# Read-only (market data only; it never places an order). Uses the same Alpaca PAPER keys.
+# Run it: GitHub -> Actions -> "Backtest (long)" -> Run workflow. Results: the "Compare" job's
+# Summary page (and its log). Takes about 1.5-3 hours. Downloads pause and retry on HTTP 429,
+# because the live bot shares the same 200 requests/minute. Data is cached for re-runs.
+name: Backtest (long)
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Calendar days to replay (ending yesterday)"
+        default: "365"
+      variants:
+        description: "Comma-separated what-ifs, or 'all' (see VARIANTS in backtest.py)"
+        default: "all"
+      check_from:
+        description: "First day of the check period, YYYY-MM-DD (blank = last third)"
+        default: ""
+
+concurrency:
+  group: backtest-long
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240  # a year of news is ~10,000 pages at the free plan's rate limit
+    defaults:
+      run:
+        working-directory: backend
+    outputs:
+      variants: ${{ steps.v.outputs.variants }}
+      end: ${{ steps.end.outputs.end }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        run: uv sync --frozen --no-dev
+      - name: What-ifs to run
+        id: v
+        env:
+          VARIANTS: ${{ inputs.variants || 'all' }}
+        run: |
+          uv run --no-dev python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from app.services.trading.backtest import VARIANTS
+          want = os.environ["VARIANTS"].strip() or "all"
+          names = list(VARIANTS) if want == "all" else [n.strip() for n in want.split(",")]
+          bad = [n for n in names if n not in VARIANTS]
+          if bad:
+              raise SystemExit(f"Unknown what-if(s): {bad}. Choose from {list(VARIANTS)}")
+          print("variants=" + json.dumps(names))
+          PY
+      - name: Last day
+        id: end
+        run: echo "end=$(TZ=America/New_York date -d yesterday +%F)" >> "$GITHUB_OUTPUT"
+      - name: Cached data
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: backend/bt-data/data.json.gz
+          key: backtest-data-${{ inputs.days || '365' }}-${{ steps.end.outputs.end }}
+      - name: Download
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ vars.ALPACA_DATA_FEED }}
+        run: |
+          if [ -z "$ALPACA_API_KEY_ID" ]; then
+            echo "No Alpaca keys in the repository secrets; nothing to do."
+            exit 1
+          fi
+          uv run --no-dev python -m app.services.trading.backtest \
+            --days "${{ inputs.days || '365' }}" --end "${{ steps.end.outputs.end }}" \
+            --download-only --save-data bt-data/data.json
+          gzip -f bt-data/data.json
+          ls -lh bt-data
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backtest-data
+          path: backend/bt-data/data.json.gz
+          retention-days: 2
+          compression-level: 0  # already gzipped
+
+  replay:
+    needs: data
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.data.outputs.variants) }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        run: uv sync --frozen --no-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: backtest-data
+          path: backend/bt-data
+      - name: Replay ${{ matrix.variant }}
+        env:
+          CHECK_FROM: ${{ inputs.check_from }}
+        run: |
+          gunzip -f bt-data/data.json.gz
+          uv run --no-dev python -m app.services.trading.backtest \
+            --data bt-data/data.json --variants "${{ matrix.variant }}" \
+            ${CHECK_FROM:+--check-from "$CHECK_FROM"} --out "out/${{ matrix.variant }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report-${{ matrix.variant }}
+          path: backend/out/${{ matrix.variant }}/report.json
+          retention-days: 30
+
+  compare:
+    needs: replay
+    if: always() && needs.replay.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        run: uv sync --frozen --no-dev
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: report-*
+          path: backend/reports
+      - name: Compare
+        run: uv run --no-dev python -m app.services.trading.backtest --compare reports

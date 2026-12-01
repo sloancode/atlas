@@ -25,7 +25,7 @@ from pathlib import Path
 import pandas as pd
 
 from app.services.trading import strategies
-from app.services.trading.config import DEFAULT
+from app.services.trading.config import DEFAULT, LIVE
 from app.services.trading.learning import learn, trades_from_orders
 from app.services.trading.planner import (
     ET,
@@ -344,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
             now=_dt(args.now) if args.now else datetime.now(UTC),
             paper=True,
         )
-        plan = make_plan(state)
+        plan = make_plan(state, LIVE)
         plan.skipped.extend(skipped)
         out_plan = plan.to_dict()
     except (PlannerError, KeyError, ValueError, TypeError) as e:

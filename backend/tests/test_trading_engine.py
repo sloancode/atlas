@@ -212,7 +212,10 @@ def test_dry_run_places_nothing(monkeypatch, capsys):
     assert engine.main(["--paper", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert not posted.called and "SECRETVALUE" not in out
-    assert json.loads(out)["rounds"][0]["actions"][0]["action"] == "crypto_buy"
+    # The automatic runner uses config.LIVE (owner's switch 2026-12-01): no crypto buys.
+    rnd = json.loads(out)["rounds"][0]
+    assert rnd["actions"] == []
+    assert any("crypto buys are switched off" in s["reason"] for s in rnd["skipped"])
     assert engine.main(["--dry-run"]) == 2  # --paper is required
 
 

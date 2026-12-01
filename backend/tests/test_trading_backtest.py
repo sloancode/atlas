@@ -196,6 +196,145 @@ def test_cli_compares_variants_on_saved_data(tmp_path):
     assert (out / "no_leveraged" / "trades.csv").exists()
 
 
+# ---------- longer backtest: new what-ifs and tune/check periods ----------
+
+
+def test_clean_news_ignores_price_move_words():
+    from app.services.trading.news import PRICE_WORDS, score_text
+
+    assert score_text("XYZ soars after upgrade") == 2
+    assert score_text("XYZ soars after upgrade", PRICE_WORDS) == 1
+    assert score_text("XYZ plunges", PRICE_WORDS) == 0
+    assert score_text("XYZ beats estimates", PRICE_WORDS) == 2
+
+
+def test_variant_no_chase_blocks_momentum():
+    from app.services.trading.backtest import VARIANTS
+
+    card = run_backtest(_data(), variant=VARIANTS["no_chase"], log=lambda m: None)
+    assert card["trades"] == 0
+
+
+def _with_spy(data, up: bool):
+    data["daily"]["SPY"] = [
+        {**b, "c": 400 + (i if up else -i), "o": 400, "h": 450, "l": 350}
+        for i, b in enumerate(data["daily"]["ZZZ"])
+    ]
+    return data
+
+
+def test_variant_trend_filter_blocks_longs_in_a_falling_market():
+    from app.services.trading.backtest import VARIANTS
+
+    down = run_backtest(
+        _with_spy(_data(), up=False), variant=VARIANTS["trend_filter"], log=lambda m: None
+    )
+    up = run_backtest(
+        _with_spy(_data(), up=True), variant=VARIANTS["trend_filter"], log=lambda m: None
+    )
+    assert down["trades"] == 0
+    assert up["trades"] >= 1
+
+
+def test_variant_trend_filter_without_spy_data_does_not_filter():
+    from app.services.trading.backtest import VARIANTS
+
+    card = run_backtest(_data(), variant=VARIANTS["trend_filter"], log=lambda m: None)
+    assert card["trades"] >= 1
+
+
+def test_variant_wide_stops_trades_smaller():
+    from app.services.trading.backtest import VARIANTS
+
+    def data():  # daily range ~6: a 0.5x ATR stop is ~3, small enough not to hit the 25% cap
+        d = _data()
+        for b in d["daily"]["ZZZ"]:
+            b.update(h=53, l=47)
+        return d
+
+    base = run_backtest(data(), log=lambda m: None)
+    wide = run_backtest(data(), variant=VARIANTS["wide_stops"], log=lambda m: None)
+    assert base["trades"] and wide["trades"]
+    assert wide["trade_log"][0]["qty"] < base["trade_log"][0]["qty"]
+
+
+def test_variants_never_drop_exits():
+    from app.services.trading.backtest import VARIANTS, Market, _apply_variant
+
+    m = Market(_with_spy(_data(), up=False))
+    acts = [
+        Action("sell", "ZZZ", "x", side="sell", qty=1, client_order_id="atlasn-exit-ZZZ"),
+        Action("cover", "ZZZ", "x", side="buy", qty=1, client_order_id="atlasn-exit-ZZZ"),
+    ]
+    et = datetime(2026, 10, 26, 11, 0, tzinfo=ET)
+    for v in VARIANTS.values():
+        assert len(_apply_variant(v, acts, _sim(), et, "atlasn", m)) == 2
+
+
+def test_period_stats_split_tune_and_check():
+    from app.services.trading.backtest import period_stats
+
+    card = {
+        "trade_log": [
+            {"closed_at": "2026-01-10T15:00:00+00:00", "pnl": 100.0},
+            {"closed_at": "2026-03-10T15:00:00+00:00", "pnl": -50.0},
+        ],
+        "equity_curve": [
+            ("2026-01-01T15:00:00+00:00", 100_000.0),
+            ("2026-02-01T15:00:00+00:00", 100_100.0),
+            ("2026-03-15T15:00:00+00:00", 100_050.0),
+        ],
+    }
+    p = period_stats(card, datetime(2026, 2, 1, tzinfo=UTC))
+    assert p["tune"]["trades"] == 1 and p["tune"]["pnl"] == 100.0
+    assert p["check"]["trades"] == 1 and p["check"]["win_rate_pct"] == 0
+    assert round(p["check"]["return_pct"], 3) == round((100_050 / 100_100 - 1) * 100, 3)
+    empty = period_stats(
+        {"trade_log": [], "equity_curve": card["equity_curve"]}, datetime(2026, 2, 1, tzinfo=UTC)
+    )
+    assert empty["check"]["trades"] == 0 and empty["check"]["profit_factor"] is None
+
+
+def test_cli_compare_folder_prints_tune_and_check(tmp_path):
+    import json
+
+    from app.services.trading.backtest import main
+
+    f = tmp_path / "data.json"
+    f.write_text(json.dumps(_data()))
+    out = tmp_path / "out"
+    assert main(["--data", str(f), "--out", str(out / "baseline"), "--variants", "baseline"]) == 0
+    assert main(["--compare", str(out)]) == 0
+    md = (out / "comparison.md").read_text()
+    assert "Tune period" in md and "Check period" in md and "Current rules" in md
+
+
+def test_download_retries_after_rate_limit():
+    import pytest
+
+    from app.services.trading.backtest import _get_with_retry
+    from app.services.trading.engine import EngineError
+
+    class B:
+        calls = 0
+
+        def get(self, base, path, params):
+            B.calls += 1
+            if B.calls < 3:
+                raise EngineError("Alpaca GET /v1beta1/news failed (HTTP 429).")
+            return {"ok": True}
+
+    assert _get_with_retry(B(), "x", "/p", {}, lambda m: None, waits=(0, 0, 0)) == {"ok": True}
+    assert B.calls == 3
+
+    class Bad:
+        def get(self, base, path, params):
+            raise EngineError("Alpaca GET /v2/stocks/bars failed (HTTP 403).")
+
+    with pytest.raises(EngineError):
+        _get_with_retry(Bad(), "x", "/p", {}, lambda m: None, waits=(0,))
+
+
 def test_data_download_retries_after_rate_limit():
     from app.services.trading.backtest import _get_retry
     from app.services.trading.engine import EngineError
@@ -211,3 +350,25 @@ def test_data_download_retries_after_rate_limit():
 
     assert _get_retry(B(), "x", "/news", {}, sleep=waits.append) == {"ok": True}
     assert len(calls) == 3 and waits == [5, 10]
+
+
+def test_crypto_bars_slices_do_not_copy_the_whole_timeline():
+    # pandas deep-copies DataFrame.attrs into every slice; a year of hourly timestamps there made
+    # each decision copy ~8,760 datetimes per coin (the 12-month replay ran for hours).
+    from app.services.trading.backtest import Market
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = [_bar(t0 + timedelta(hours=i), 1, 1, 1, 1, 1) for i in range(300)]
+    m = Market({"crypto": {"BTC/USD": rows}})
+    out = m.crypto_bars(t0 + timedelta(hours=250))["BTC/USD"]
+    assert len(out) == 120
+    assert not out.attrs
+
+
+def test_news_cache_keeps_scores_per_ignore_setting():
+    from app.services.trading.news import PRICE_WORDS, score_articles
+
+    art = [{"id": 1, "symbols": ["XYZ"], "headline": "XYZ soars after upgrade"}]
+    cache: dict = {}
+    assert score_articles(art, cache, PRICE_WORDS)["XYZ"]["score"] == 1
+    assert score_articles(art, cache)["XYZ"]["score"] == 2

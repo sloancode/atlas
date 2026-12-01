@@ -103,6 +103,14 @@ def test_journal_empty_and_rules(alpaca_settings: Settings, tmp_path, monkeypatc
     assert c.get("/api/bot/rules").json()["max_gross_pct"] == 150.0
 
 
+def test_rules_endpoint_shows_live_rules(alpaca_settings) -> None:
+    r = _client(alpaca_settings).get("/api/bot/rules").json()
+    assert r["entry_kinds"] == ["nl"]
+    assert r["skip_leveraged_etfs"] is True
+    assert r["stop_atr_mult"] == 1.0
+    assert r["max_stop_pct"] == 8.0
+
+
 def test_client_has_no_order_methods() -> None:
     from app.providers.alpaca import AlpacaPaperClient
 
