@@ -9,7 +9,7 @@ import respx
 
 from app.core.config import ALPACA_DATA_BASE_URL as D
 from app.core.config import ALPACA_PAPER_BASE_URL as T
-from app.services.trading import engine
+from app.services.trading import engine, regime
 from app.services.trading.news import score_articles, score_text
 from app.services.trading.planner import Action
 
@@ -366,7 +366,8 @@ def test_market_open_run_scans_news_first_and_screens_movers(monkeypatch):
     report = engine.run(engine.PaperBroker("PK", "S"), dry_run=True, now=now)
     asked = snaps.calls[0].request.url.params["symbols"].split(",")
     assert asked == ["ACME", "THIN", "BIG"]  # news first; PENY under $5 never asked for
-    assert daily.calls[0].request.url.params["symbols"] == "ACME,BIG"  # THIN screened out
+    assert daily.calls[0].request.url.params["symbols"] == ",".join(regime.REGIME_SYMBOLS)
+    assert daily.calls[1].request.url.params["symbols"] == "ACME,BIG"  # THIN screened out
     assert [d["symbol"] for d in report["screened_out"]] == ["THIN"]
     assert report["news_scores"]["ACME"]["score"] == 2
     assert report["crypto_pairs"] == list(engine.DEFAULT.crypto_pairs)
