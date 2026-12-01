@@ -77,3 +77,24 @@ Reviewed before adding (read, not run):
   In cloud sessions there is no browser, so this never happens.
 - Free with no key: Reddit, StockTwits, Polymarket, Hacker News, GitHub. X, YouTube, TikTok and others need
   paid API keys; none are configured, so those sources are simply skipped.
+
+---
+
+# trader-skill (jakeschincariol): 2 of 11
+
+`trader-analyst/` and `trader-pelosi/` are copied from [jakeschincariol/trader-skill](https://github.com/jakeschincariol/trader-skill)
+at commit `5189e79b9a480755a3733ac9713f5353981dbe18` (MIT, see `THIRD_PARTY_LICENSE_trader-skill.txt`).
+
+| Skill | Helps with |
+|---|---|
+| trader-analyst | A company's reported numbers straight from SEC filings (revenue, margins, EPS vs a year ago). No key, unlike the FMP-based earnings skills |
+| trader-pelosi | Stock trades disclosed by members of Congress (House filings), as soon as they post |
+
+Reviewed before adding (read, not run): plain Python standard library, no install, no hooks, no keys read.
+Network: SEC EDGAR and the House Clerk's disclosure site only (read-only). trader-pelosi uses `pdftotext` if
+installed. Both write their files to a `trader/` folder, which is git-ignored. They need a SEC User-Agent
+(`SEC_USER_AGENT="name email"`).
+
+Left out: trader-broker (places orders through an Alpaca connector; the bot already trades on its own) and
+trader-risk, trader-news, trader-budget, trader-rebalance, trader-tax, trader-copycat, trader-screener,
+trader-alerts (long-term manual investing tools, or things the bot already does in code).

@@ -30,3 +30,6 @@ next-env.d.ts
 exports/
 backend/data/
 backend/backtest-out/
+
+# Output folder of the trader-* Claude skills (local research files)
+trader/
