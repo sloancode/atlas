@@ -814,16 +814,19 @@ def run_backtest(
         et = t.astimezone(ET)
         # 1) the bar that just closed fills / triggers resting orders
         prev = t - BAR
-        for sym in {o.symbol for o in sim.orders.values() if not o.crypto} | {
-            s for s, p in sim.pos.items() if not p.crypto
-        }:
+        # sorted(): set order changes between runs (hash seed), and fill order can matter
+        for sym in sorted(
+            {o.symbol for o in sim.orders.values() if not o.crypto}
+            | {s for s, p in sim.pos.items() if not p.crypto}
+        ):
             bar = m.bar_at.get(sym, {}).get(prev)
             if bar:
                 sim.on_bar(sym, prev, bar[1], bar[2], bar[3], bar[4], crypto=False)
         if t.minute == 0:
-            for pair in {o.symbol for o in sim.orders.values() if o.crypto} | {
-                s for s, p in sim.pos.items() if p.crypto
-            }:
+            for pair in sorted(
+                {o.symbol for o in sim.orders.values() if o.crypto}
+                | {s for s, p in sim.pos.items() if p.crypto}
+            ):
                 bar = m.crypto_at.get(pair, {}).get(t - HOUR)
                 if bar:
                     sim.on_bar(pair, t - HOUR, *bar, crypto=True)
