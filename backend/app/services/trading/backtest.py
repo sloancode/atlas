@@ -550,6 +550,8 @@ class Market:
                 )
         self.crypto: dict[str, pd.DataFrame] = {}
         self.crypto_at: dict[str, dict[datetime, tuple]] = {}
+        # Bar end times per pair. Not in df.attrs: pandas deep-copies attrs into every slice.
+        self.crypto_ends: dict[str, list[datetime]] = {}
         for pair, rows in (data.get("crypto") or {}).items():
             rows = sorted(rows, key=lambda r: r["t"])
             if not rows:
@@ -567,7 +569,7 @@ class Market:
                 t: (float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"]))
                 for t, r in zip(ts, rows, strict=True)
             }
-            df.attrs["ends"] = [t + HOUR for t in ts]
+            self.crypto_ends[pair] = [t + HOUR for t in ts]
         self.assets = {
             s: Asset(
                 bool(a.get("tradable", True)),
@@ -615,7 +617,7 @@ class Market:
     def crypto_bars(self, now: datetime, keep: int = 120) -> dict[str, pd.DataFrame]:
         out = {}
         for pair, df in self.crypto.items():
-            i = bisect.bisect_right(df.attrs["ends"], now)
+            i = bisect.bisect_right(self.crypto_ends[pair], now)
             if i:
                 out[pair] = df.iloc[max(0, i - keep) : i]
         return out

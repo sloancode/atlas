@@ -350,3 +350,16 @@ def test_data_download_retries_after_rate_limit():
 
     assert _get_retry(B(), "x", "/news", {}, sleep=waits.append) == {"ok": True}
     assert len(calls) == 3 and waits == [5, 10]
+
+
+def test_crypto_bars_slices_do_not_copy_the_whole_timeline():
+    # pandas deep-copies DataFrame.attrs into every slice; a year of hourly timestamps there made
+    # each decision copy ~8,760 datetimes per coin (the 12-month replay ran for hours).
+    from app.services.trading.backtest import Market
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = [_bar(t0 + timedelta(hours=i), 1, 1, 1, 1, 1) for i in range(300)]
+    m = Market({"crypto": {"BTC/USD": rows}})
+    out = m.crypto_bars(t0 + timedelta(hours=250))["BTC/USD"]
+    assert len(out) == 120
+    assert not out.attrs
