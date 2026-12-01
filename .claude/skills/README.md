@@ -25,3 +25,34 @@ Chosen because they match the bot's open problems:
 To update: re-review the upstream diff, then copy the folders again and change the commit above.
 Do not switch to the `npx @agiprolabs/claude-trading-skills` snippet: that npm package does not exist,
 so anyone could publish code under that name later.
+
+---
+
+# Second pack: tradermonty/claude-trading-skills (US stocks)
+
+These 11 folders are copied from [tradermonty/claude-trading-skills](https://github.com/tradermonty/claude-trading-skills)
+at commit `7dbb808417af25a379027cb43231418effe8f4cd` (MIT license, see `THIRD_PARTY_LICENSE_tradermonty.txt`).
+
+Reviewed before adding: no hooks, no MCP server, no install scripts, no shell commands, nothing posts data anywhere,
+and none of the 11 reads Alpaca keys or `backend/.env`. Network use is read-only downloads:
+- Financial Modeling Prep (needs `FMP_API_KEY`, only if you run the scripts): market-top-detector, ftd-detector,
+  earnings-trade-analyzer, pead-screener, stockbee-episodic-pivot-analyzer, signal-postmortem
+- Public CSVs published by the pack's author (no key): market-breadth-analyzer, uptrend-analyzer, market-top-detector
+- backtest-expert, strategy-pivot-designer, exposure-coach: no network at all
+
+Left out on purpose: parabolic-short-trade-planner and portfolio-manager (their scripts read Alpaca keys; not needed),
+crypto, options, futures, dividend and long-term investing skills, and the author's own tooling.
+
+| Skill | Helps with |
+|---|---|
+| backtest-expert | Stress-testing backtests honestly (costs, out-of-sample, robustness) |
+| strategy-pivot-designer | Spotting when tuning has stalled or is overfitting, and proposing a different approach |
+| signal-postmortem | Reviewing which signals failed and why (false positives, wrong market regime) |
+| market-breadth-analyzer | 0-100 score for how many stocks are rising (market health) |
+| uptrend-analyzer | 0-100 market-environment score from uptrend ratios |
+| market-top-detector | Warning signs of a market top (distribution days, leaders breaking down) |
+| ftd-detector | Confirming a market bottom (follow-through day), so longs restart at the right time |
+| exposure-coach | Combines the above into "new entries allowed or stay in cash" and how much to have invested |
+| earnings-trade-analyzer | Scoring stocks after earnings (gap size, trend, volume) |
+| pead-screener | Post-earnings drift: stocks that keep rising after a good report |
+| stockbee-episodic-pivot-analyzer | Big news-driven gap-ups (earnings, FDA, deals) worth trading on day 1 |
