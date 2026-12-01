@@ -666,6 +666,7 @@ OLD_RULES = tuple(
     for f in ("stop_atr_mult", "max_stop_pct", "entry_kinds", "skip_leveraged_etfs")
 )
 MOMENTUM = frozenset({"ml", "ms"})
+ONE_A_DAY = (("one_entry_per_day", True),)
 TREND_DAYS = 20
 
 
@@ -723,6 +724,13 @@ VARIANTS = {
             no_leveraged=True,
             only_kinds=frozenset({"nl"}),
             cfg_changes=WIDE_STOPS,
+        ),
+        # 2026-12-01: SLGL was bought, stopped out and re-bought 3 times in one day
+        Variant("one_a_day", "No re-buy of a stock already bought today", cfg_changes=ONE_A_DAY),
+        Variant(
+            "old_rules_one_a_day",
+            "Old rules + no same-day re-buy",
+            cfg_changes=OLD_RULES + ONE_A_DAY,
         ),
     )
 }

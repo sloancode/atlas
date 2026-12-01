@@ -62,6 +62,7 @@ class BotConfig:
     max_hold_days: int = 3  # close a position after this many days unless it is up
     stale_min_gain_pct: float = 1.0  # "up" means at least this unrealized gain
     cooldown_minutes: int = 30  # no new entry in a symbol traded this recently
+    one_entry_per_day: bool = False  # True: never re-enter a symbol already entered today
     first_entry_et: str = "09:45"
     last_entry_et: str = "15:30"  # no new entries in the last half hour
     order_prefix: str = "atlasn"
@@ -132,6 +133,7 @@ LIVE = replace(
     DEFAULT,
     entry_kinds=frozenset({"nl"}),  # only buy on good news (no shorts, momentum, dip, fade, crypto)
     skip_leveraged_etfs=True,  # no 2x/3x funds
+    one_entry_per_day=True,  # no same-day re-buy (SLGL x3 on 2026-12-01; 12-mo test: no change)
     stop_atr_mult=1.0,  # stops 1x daily ATR away ...
     max_stop_pct=8.0,  # ... at most 8%; risk per trade stays 1%, so positions are smaller
 )

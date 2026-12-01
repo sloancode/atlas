@@ -520,6 +520,14 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         for c in st.closed_orders
         if c.filled_at and st.now - c.filled_at < timedelta(minutes=cfg.cooldown_minutes)
     }
+    entered_today = {
+        c.symbol
+        for c in st.closed_orders
+        if cfg.one_entry_per_day
+        and is_entry(c.client_order_id)
+        and c.filled_at
+        and c.filled_at.astimezone(ET).date() == today
+    }
     t = now_et.time()
     risk_block = None
     if day_pnl <= -cfg.daily_loss_cap_pct:
@@ -573,6 +581,9 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             plan.skipped.append(
                 {"symbol": sym, "reason": f"traded in the last {cfg.cooldown_minutes} min"}
             )
+            continue
+        if sym in entered_today:
+            plan.skipped.append({"symbol": sym, "reason": "already entered today (one a day)"})
             continue
         if cfg.skip_leveraged_etfs and sym in LEVERAGED_ETFS:
             plan.skipped.append({"symbol": sym, "reason": "leveraged fund (not traded)"})
