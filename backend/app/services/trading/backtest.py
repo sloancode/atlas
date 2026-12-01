@@ -113,7 +113,7 @@ def fetch_data(
     def pages(path: str, params: dict, key: str, max_pages: int = 2000) -> Any:
         params, out_d, out_l = dict(params), {}, []
         for _ in range(max_pages):
-            data = b.get(ALPACA_DATA_BASE_URL, path, params)
+            data = _get_retry(b, ALPACA_DATA_BASE_URL, path, params)
             rows = data.get(key) or ({} if key == "bars" else [])
             if isinstance(rows, dict):
                 for s, r in rows.items():
@@ -229,6 +229,21 @@ def fetch_data(
                 )
             )
     return data
+
+
+def _get_retry(b, base: str, path: str, params: dict, tries: int = 8, sleep=_time.sleep):
+    """GET that waits and retries when Alpaca says 'too many requests' (HTTP 429), e.g. when
+    the live bot or another backtest shares the same keys' 200 requests/minute."""
+    from app.services.trading.engine import EngineError
+
+    for i in range(tries):
+        try:
+            return b.get(base, path, params)
+        except EngineError as exc:
+            if "HTTP 429" not in str(exc) or i == tries - 1:
+                raise
+            sleep(min(60, 5 * 2**i))
+    raise AssertionError("unreachable")
 
 
 def _in_session(t: datetime) -> bool:
