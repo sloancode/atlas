@@ -261,6 +261,15 @@ def summarize(report: dict) -> str:
         parts.append(
             f"{len(failed)} FAILED: " + "; ".join(str(r.get("result", ""))[:80] for r in failed[:3])
         )
+    pm = report.get("predictions") or {}
+    if pm.get("orders"):
+        done = [o for o in pm["orders"] if o.get("placed")]
+        parts.append(
+            f"predictions: {len(done)}/{len(pm['orders'])} orders "
+            + "; ".join(f"{o['action']} {o['qty']} {o['symbol']} {o['outcome']}" for o in done[:3])
+        )
+    elif pm.get("error"):
+        parts.append(f"predictions ERROR {str(pm['error'])[:100]}")
     return " | ".join(parts)
 
 
@@ -309,7 +318,7 @@ def one_cycle(key: str, secret: str, dry_run: bool, why: str) -> dict:
     try:
         b = engine.PaperBroker(key, secret)
         try:
-            report = engine.run(b, dry_run=dry_run, now=now, cfg=LIVE)
+            report = engine.run(b, dry_run=dry_run, now=now, cfg=LIVE, predict=True)
         finally:
             b.close()
     except (engine.EngineError, PlannerError, KeyError, ValueError, TypeError) as exc:

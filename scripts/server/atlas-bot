@@ -17,6 +17,7 @@ case "${1:-help}" in
   keys)     bash "$ROOT/scripts/server/setup.sh" --keys ;;
   update)   sudo systemctl start atlas-update.service && sudo journalctl -u atlas-update -n 5 --no-pager ;;
   scorecard) sudo bash -c "set -a; . /etc/atlas/atlas.env; set +a; cd '$ROOT/backend' && .venv/bin/python -m app.services.trading.scorecard --paper" ;;
+  predict)  sudo bash -c "set -a; . /etc/atlas/atlas.env; set +a; export HOME='$HOME_DIR'; cd '$ROOT/backend' && .venv/bin/python -m app.services.trading.prediction --paper" ;;
   reports)  ls -1 "$HOME_DIR/.cache/atlas/reports" 2>/dev/null | tail -14 ;;
   *) cat <<'HELP'
 atlas-bot logs       watch the bot live (Ctrl+C to stop watching)
@@ -28,6 +29,7 @@ atlas-bot settings   edit settings and keys (nano: Ctrl+O Enter to save, Ctrl+X 
 atlas-bot keys       replace the Alpaca keys
 atlas-bot update     pull the newest code from GitHub now
 atlas-bot scorecard  win rate, avg win vs loss, drawdown, vs holding SPY
+atlas-bot predict    prediction markets: what Alpaca sends back, the strategy's money and results
 atlas-bot reports    list the daily full reports (~/.cache/atlas/reports)
 HELP
   ;;
