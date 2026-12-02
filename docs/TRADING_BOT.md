@@ -348,6 +348,30 @@ that touches both stop and target counts as a stop. The stock universe is a fixe
 liquid names plus every stock with scored news (past most-active lists aren't available), and
 EDGAR isn't replayed, so treat good results as "worth paper trading", not proof.
 
+## Prediction markets (2026-12-02, `prediction.py`)
+
+Alpaca added Kalshi Yes/No event contracts to paper trading on 2026-12-02 (Fed rates, CPI, crypto
+prices, weather, politics, ...). A winning contract pays $1.00; prices are $0.01-$0.99, so a price
+is the crowd's chance of Yes. Atlas trades them as its **own strategy**, after the stock cycle:
+
+- **Separate money**: at most `ATLAS_PREDICT_BUDGET_USD` (default $2,000) in contracts at once,
+  $150 per market, $300 per event, 12 positions, 10 new bets a day. New bets stop after a
+  $500 loss (`ATLAS_PREDICT_LOSS_LIMIT_USD`, realized + open).
+- **Can't disturb stocks**: event-contract positions and orders are split out in
+  `engine.broker_state`; the stock/crypto planner never sees them; any error is caught and shown
+  in the report as `predictions.error`.
+- **Fair value**: crypto "above $X" markets use the live price and recent volatility (free).
+  Everything else: Claude (`ATLAS_PREDICT_MODEL`, default Sonnet 5.5) reads the rules, the time
+  left, prices and fresh Google News headlines and gives a probability + confidence, cached 6 h,
+  own cap `ATLAS_PREDICT_MONTHLY_USD` (default $10, spread over the month). Its estimate is only
+  partly trusted (25-70% of the way from the market price, by confidence).
+- **Bets** when expected profit is >= $0.07 per contract after the $0.02 fee; quarter-Kelly size;
+  limit orders only. **Sells early** when the market pays more than our fair value; otherwise holds
+  to the result.
+- `ATLAS_PREDICT_MODE`: `trade` (default), `watch` (report only), `off`.
+- No backtest is possible (Alpaca keeps no price history for these), so it proves itself on
+  paper first. `atlas-bot predict` shows what Alpaca returns and the strategy's results.
+
 ## Risk limits (whole account, enforced in code)
 
 - ~1% of equity at risk per new trade (a gap through the stop can lose more)

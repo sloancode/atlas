@@ -160,8 +160,9 @@ def test_one_cycle_trades_with_live_rules(monkeypatch, tmp_path):
         def close(self):
             pass
 
-    def fake_run(b, dry_run=False, now=None, cfg=None):
+    def fake_run(b, dry_run=False, now=None, cfg=None, predict=False):
         seen["cfg"] = cfg
+        seen["predict"] = predict
         return {"ran_at": "x"}
 
     monkeypatch.setattr(engine, "PaperBroker", FakeBroker)
@@ -169,3 +170,4 @@ def test_one_cycle_trades_with_live_rules(monkeypatch, tmp_path):
     monkeypatch.setenv("ATLAS_REPORT_DIR", str(tmp_path))
     server.one_cycle("k", "s", True, "test")
     assert seen["cfg"] is LIVE
+    assert seen["predict"] is True

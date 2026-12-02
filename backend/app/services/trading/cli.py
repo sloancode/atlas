@@ -210,6 +210,12 @@ def parse_assets(obj) -> dict[str, Asset]:
     return out
 
 
+def _event_contract(row: dict) -> bool:
+    return str(row.get("asset_class", "")).lower() == "event_contract" or bool(
+        row.get("event_outcome")
+    )
+
+
 def state_from_responses(
     *,
     account,
@@ -234,6 +240,8 @@ def state_from_responses(
     today = now.astimezone(ET).date()
     pos = []
     for p in _list(positions, "result", "positions"):
+        if _event_contract(p):
+            continue  # prediction markets: their own strategy (prediction.py)
         side = str(p.get("side", "long")).lower()
         qty = float(p["qty"])
         if qty < 0:
@@ -259,9 +267,14 @@ def state_from_responses(
             o.get("client_order_id"),
         )
         for o in _flatten_orders(_list(open_orders, "orders", "result"))
-        if str(o.get("status", "new")).lower() not in ("filled", "canceled", "expired", "rejected")
+        if not _event_contract(o)
+        and str(o.get("status", "new")).lower() not in ("filled", "canceled", "expired", "rejected")
     ]
-    closed_raw = _flatten_orders(_list(closed_orders, "orders", "result"))
+    closed_raw = [
+        o
+        for o in _flatten_orders(_list(closed_orders, "orders", "result"))
+        if not _event_contract(o)
+    ]
     closed = [
         ClosedOrder(
             o["symbol"], str(o["side"]).lower(), _dt(o.get("filled_at")), o.get("client_order_id")

@@ -92,6 +92,7 @@ again after a reboot.
 | `atlas-bot keys` | replace the Alpaca keys |
 | `atlas-bot update` | pull the newest code from GitHub now |
 | `atlas-bot scorecard` | win rate, avg win vs loss, drawdown, vs holding SPY |
+| `atlas-bot predict` | prediction markets: what Alpaca sends back, the strategy's money and results |
 | `atlas-bot reports` | daily full reports (JSON lines, 14 days kept) |
 
 Settings you can change (in `atlas-bot settings`) are listed in

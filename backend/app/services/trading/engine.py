@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
-from app.services.trading import analyst, edgar, regime, rss
+from app.services.trading import analyst, edgar, prediction, regime, rss
 from app.services.trading.cli import parse_daily, state_from_responses
 from app.services.trading.config import DEFAULT, LIVE, BotConfig
 from app.services.trading.news import score_articles
@@ -157,7 +157,9 @@ def closed_orders(b: PaperBroker, now: datetime, days: int = 60) -> list[dict]:
 
 
 def broker_state(b: PaperBroker, now: datetime) -> dict:
-    return {
+    """Account, positions and orders. Prediction-market contracts (prediction.py) go into
+    their own event_* keys so the stock and crypto rules never see or touch them."""
+    out = {
         "account": b.account(),
         "positions": b.get(ALPACA_PAPER_BASE_URL, "/v2/positions"),
         "open_orders": b.get(
@@ -170,6 +172,11 @@ def broker_state(b: PaperBroker, now: datetime) -> dict:
             {"period": "3M", "timeframe": "1D"},
         ),
     }
+    for key in ("positions", "open_orders", "closed_orders"):
+        rows = out[key] if isinstance(out[key], list) else []
+        out[f"event_{key}"] = [r for r in rows if prediction.is_event(r)]
+        out[key] = [r for r in rows if not prediction.is_event(r)]
+    return out
 
 
 _PLAIN = re.compile(r"^[A-Z]{1,5}$")
@@ -575,6 +582,7 @@ def run(
     now: datetime | None = None,
     cfg: BotConfig = DEFAULT,
     sleep=time.sleep,
+    predict: bool = False,
 ) -> dict:
     now = now or datetime.now(UTC)
     reset = drawdown_reset_date()
@@ -638,6 +646,8 @@ def run(
             break
         sleep(5)  # let market orders fill, then re-plan (places crypto stops, frees slots)
         data.update(broker_state(b, datetime.now(UTC)))
+    if predict:  # separate strategy, own budget; never raises (prediction.py)
+        report["predictions"] = prediction.safe_cycle(b, data, now, dry_run=dry_run)
     return report
 
 
@@ -654,7 +664,7 @@ def main(argv: list[str] | None = None) -> int:
             os.environ.get("ALPACA_API_KEY_ID", ""), os.environ.get("ALPACA_API_SECRET_KEY", "")
         )
         try:
-            report = run(b, dry_run=args.dry_run, cfg=LIVE)
+            report = run(b, dry_run=args.dry_run, cfg=LIVE, predict=True)
         finally:
             b.close()
     except (EngineError, PlannerError, KeyError, ValueError, TypeError) as exc:
