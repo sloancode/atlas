@@ -53,7 +53,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.services.trading import strategies
+from app.services.trading import regime, strategies
 from app.services.trading.config import DEFAULT, LEVERAGED_ETFS, LIVE, BotConfig
 from app.services.trading.learning import learn, trades_from_orders
 from app.services.trading.news import PRICE_WORDS, score_articles
@@ -646,6 +646,9 @@ class Variant:
     clean_news       ignore news.PRICE_WORDS (words that only describe a price move)
     trend_filter     stock buys only if SPY closed above its 20-day average the day before,
                      shorts only if below (no filter when SPY data is missing)
+    regime_sizing    "risk manager": size stock buys by yesterday's market health (regime.py):
+                     half size in a pullback / heavy selling, no new buys in a correction
+    max_chase_pct    "bear check": skip a stock buy already up more than this % on the day
     """
 
     name: str = "baseline"
@@ -657,6 +660,8 @@ class Variant:
     cfg_changes: tuple[tuple[str, Any], ...] = ()
     clean_news: bool = False
     trend_filter: bool = False
+    regime_sizing: bool = False
+    max_chase_pct: float | None = None
 
 
 WIDE_STOPS = (("stop_atr_mult", 1.0), ("max_stop_pct", 8.0))
@@ -678,6 +683,23 @@ def spy_trend(m: Market, day: date) -> str | None:
     closes = prior["close"].tail(TREND_DAYS)
     last, avg = float(closes.iloc[-1]), float(closes.mean())
     return "up" if last > avg else "down" if last < avg else None
+
+
+def market_health(m: Market, day: date) -> dict:
+    """regime.assess() on daily bars before `day` (what the live bot sees that morning).
+
+    Replay data starts ~70 days before the first day, so early on there is no 200-day average
+    and the label leans on the 50-day average and distribution days only.
+    """
+    key = ("__regime__", day)
+    if key not in m._daily_cache:
+        daily = {}
+        for s in regime.REGIME_SYMBOLS:
+            df = m.daily.get(s)
+            if df is not None:
+                daily[s] = df[df.index < day]
+        m._daily_cache[key] = regime.assess(daily)
+    return m._daily_cache[key]
 
 
 VARIANTS = {
@@ -732,6 +754,16 @@ VARIANTS = {
             "Old rules + no same-day re-buy",
             cfg_changes=OLD_RULES + ONE_A_DAY,
         ),
+        # 2026-12-02 rule-based "risk manager" (thread "Review TikTok trading video")
+        Variant("regime_sizing", "Half/zero buys in a weak market", regime_sizing=True),
+        Variant("no_chase_10", "Skip buys already up 10%+ today", max_chase_pct=10.0),
+        Variant("no_chase_20", "Skip buys already up 20%+ today", max_chase_pct=20.0),
+        Variant(
+            "risk_manager",
+            "Weak-market sizing + skip buys up 20%+",
+            regime_sizing=True,
+            max_chase_pct=20.0,
+        ),
     )
 }
 FLATTEN_AT = (15, 50)
@@ -742,6 +774,7 @@ def _apply_variant(
 ):
     out = []
     trend = spy_trend(m, et.date()) if v.trend_filter else None
+    buy_mult = regime.buy_size_mult(market_health(m, et.date()))[0] if v.regime_sizing else 1.0
     for a in actions:
         if a.action in ("buy", "short", "crypto_buy"):
             kind = (a.client_order_id or "").removeprefix(f"{prefix}-entry-").split("-", 1)[0]
@@ -755,6 +788,16 @@ def _apply_variant(
                 continue
             if v.flat_overnight and a.action != "crypto_buy" and (et.hour, et.minute) >= FLATTEN_AT:
                 continue
+            if a.action == "buy" and v.max_chase_pct is not None:
+                snap = m.snapshot(a.symbol, et)
+                if snap and snap.prev_close > 0:
+                    if (snap.last / snap.prev_close - 1) * 100 > v.max_chase_pct:
+                        continue
+            if a.action == "buy" and buy_mult < 1.0:
+                qty = int((a.qty or 0) * buy_mult)
+                if qty <= 0:
+                    continue
+                a = replace(a, qty=qty)
         out.append(a)
     if v.flat_overnight and (et.hour, et.minute) >= FLATTEN_AT and et.hour < 16:
         closing = {a.symbol for a in out if a.action in ("sell", "cover")}

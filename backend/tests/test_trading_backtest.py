@@ -372,3 +372,48 @@ def test_news_cache_keeps_scores_per_ignore_setting():
     cache: dict = {}
     assert score_articles(art, cache, PRICE_WORDS)["XYZ"]["score"] == 1
     assert score_articles(art, cache)["XYZ"]["score"] == 2
+
+
+def _spy_60d(data, up: bool):  # enough history for a 50-day average
+    days = [date(2026, 10, 23) - timedelta(days=i) for i in range(90)]
+    days = sorted(d for d in days if d.weekday() < 5)[-60:]
+    data["daily"]["SPY"] = [
+        {
+            "t": datetime(d.year, d.month, d.day, 4, tzinfo=UTC).isoformat(),
+            "o": 400,
+            "h": 450,
+            "l": 300,
+            "c": 400 + (i if up else -i),
+            "v": 1_000_000,
+        }
+        for i, d in enumerate(days)
+    ]
+    return data
+
+
+def test_variant_regime_sizing_stops_buys_in_a_correction():
+    from app.services.trading.backtest import VARIANTS
+
+    down = run_backtest(
+        _spy_60d(_data(), up=False), variant=VARIANTS["regime_sizing"], log=lambda m: None
+    )
+    up = run_backtest(
+        _spy_60d(_data(), up=True), variant=VARIANTS["regime_sizing"], log=lambda m: None
+    )
+    assert down["trades"] == 0
+    assert up["trades"] >= 1
+
+
+def test_variant_chase_cap_skips_big_movers():
+    from app.services.trading.backtest import VARIANTS, Market, _apply_variant
+
+    m = Market(_data())
+    buy = Action("buy", "ZZZ", "x", side="buy", qty=10, client_order_id="atlasn-entry-nl-ZZZ-1")
+    et = datetime(2026, 10, 26, 11, 0, tzinfo=ET)
+    snap = m.snapshot("ZZZ", et)
+    assert snap is not None
+    up = (snap.last / snap.prev_close - 1) * 100
+    tight = VARIANTS["no_chase_10"].__class__(max_chase_pct=up - 0.01)
+    loose = VARIANTS["no_chase_10"].__class__(max_chase_pct=up + 0.01)
+    assert _apply_variant(tight, [buy], _sim(), et, "atlasn", m) == []
+    assert len(_apply_variant(loose, [buy], _sim(), et, "atlasn", m)) == 1

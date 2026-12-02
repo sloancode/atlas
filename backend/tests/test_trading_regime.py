@@ -89,3 +89,13 @@ def test_analyst_gets_market_and_volume_context(monkeypatch):
     client2 = FakeClient(client._resp and json.loads(client._resp.content[0].text))
     analyst.review([entry("AAA")], {"market_regime": {"error": "x"}}, st, st.now, client=client2)
     assert "market" not in json.loads(client2.calls[0]["messages"][0]["content"])
+
+
+def test_buy_size_mult_by_market_label():
+    from app.services.trading.regime import buy_size_mult
+
+    assert buy_size_mult({"label": "confirmed uptrend"}) == (1.0, "confirmed uptrend")
+    assert buy_size_mult({"label": "pullback below the 50-day"})[0] == 0.5
+    assert buy_size_mult({"label": "uptrend under heavy pressure"})[0] == 0.5
+    assert buy_size_mult({"label": "correction"})[0] == 0.0
+    assert buy_size_mult({}) == (1.0, "unknown")

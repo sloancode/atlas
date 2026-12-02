@@ -120,6 +120,21 @@ def assess(daily: dict[str, pd.DataFrame]) -> dict:
     return out
 
 
+# Rule-based "risk manager" (2026-12-02, no AI key needed): how much of a normal-size BUY the
+# market allows. Shorts are never changed. Labels come from label() above.
+BUY_SIZE_BY_LABEL = {
+    "correction": 0.0,  # SPY below its 50-day and its 200-day (or 10%+ off its high): no new buys
+    "pullback below the 50-day": 0.5,
+    "uptrend under heavy pressure": 0.5,  # 6+ distribution days in 25 sessions
+}
+
+
+def buy_size_mult(r: dict) -> tuple[float, str]:
+    """(size multiplier for new stock buys, market label). 1.0 when there is no data."""
+    lab = (r or {}).get("label") or "unknown"
+    return BUY_SIZE_BY_LABEL.get(lab, 1.0), lab
+
+
 def one_line(r: dict) -> str:
     if not r:
         return "market health: no data"
