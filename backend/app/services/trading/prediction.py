@@ -320,9 +320,15 @@ def _chunks(xs: list[str], n: int) -> list[list[str]]:
 
 def discover(b, now: datetime, cfg: PredictConfig) -> tuple[dict[str, dict], str]:
     series = _paged(b, f"{EC}/series", {"exchanges": "kalshi"}, "series")
-    keep = [s for s in series if wanted(s, cfg)]
-    keep += [s for s in series if str(s.get("symbol", "")) in CRYPTO_SERIES and s not in keep]
-    syms = [str(s.get("symbol") or s.get("series_symbol")) for s in keep][: cfg.max_series]
+    # The crypto price series come first and are always asked for by name: they are the only
+    # markets priced without Claude (crypto model). Before 2026-12-03 they were appended after
+    # every other wanted series and then cut at max_series, so they could be left out entirely.
+    syms = list(CRYPTO_SERIES)
+    for s in series:
+        sym = str(s.get("symbol") or s.get("series_symbol") or "")
+        if sym and sym not in syms and wanted(s, cfg):
+            syms.append(sym)
+    syms = syms[: max(cfg.max_series, len(CRYPTO_SERIES))]
     events: list[dict] = []
     for part in _chunks(syms, 20):
         events += _paged(b, f"{EC}/events", {"series_symbols": ",".join(part)}, "events")
@@ -958,6 +964,7 @@ def check(b, now: datetime) -> dict:
         out["quote_read_as_yes_bid_ask"] = parse_quotes(raw).get(c_sym)
     pos = b.get(ALPACA_PAPER_BASE_URL, "/v2/positions")
     out["event_positions"] = [p for p in pos if is_event(p)][:5]
+    out["last_cycle"] = last_cycle()
     st = load_state(now)
     out["strategy"] = {
         "realized_usd": st["realized_usd"],
@@ -967,6 +974,26 @@ def check(b, now: datetime) -> dict:
         "last_closed": st["ledger"][-5:],
     }
     return out
+
+
+def last_cycle() -> dict | str:
+    """The prediction part of the always-on server's latest saved run report: why it did or
+    didn't bet (markets found, how many priced, best ideas and their edge)."""
+    from app.services.trading.server import report_dir
+
+    try:
+        files = sorted(report_dir().glob("*.jsonl"))
+        for f in reversed(files):
+            for line in reversed(f.read_text().splitlines()):
+                pm = json.loads(line).get("predictions")
+                if pm:
+                    pm = dict(pm)
+                    pm["skipped"] = (pm.get("skipped") or [])[:5]
+                    pm.pop("ledger_last", None)
+                    return pm
+    except (OSError, ValueError):
+        pass
+    return "no saved server report with predictions yet"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -727,6 +727,12 @@ VARIANTS = {
         ),
         # 2026-12-01: SLGL was bought, stopped out and re-bought 3 times in one day
         Variant("one_a_day", "No re-buy of a stock already bought today", cfg_changes=ONE_A_DAY),
+        # 2026-12-03: switched-off strategies kept a budget share, so live buys shrank to 1 share
+        Variant(
+            "old_budget",
+            "Budget still shared with switched-off strategies",
+            cfg_changes=(("budget_live_only", False),),
+        ),
         Variant(
             "old_rules_one_a_day",
             "Old rules + no same-day re-buy",

@@ -63,6 +63,9 @@ class BotConfig:
     stale_min_gain_pct: float = 1.0  # "up" means at least this unrealized gain
     cooldown_minutes: int = 30  # no new entry in a symbol traded this recently
     one_entry_per_day: bool = False  # True: never re-enter a symbol already entered today
+    # True: close a stock position opened by a strategy that is no longer in entry_kinds
+    # (leftovers from older rules) instead of waiting for its stop or the max_hold_days rule.
+    close_switched_off: bool = False
     first_entry_et: str = "09:45"
     last_entry_et: str = "15:30"  # no new entries in the last half hour
     order_prefix: str = "atlasn"
@@ -122,6 +125,9 @@ class BotConfig:
     alloc_pause_days: int = 5  # pause length after its last finished trade
     alloc_min_cap_share: float = 0.15  # each live stock strategy may use >= 15% of max gross
     alloc_max_cap_share: float = 0.6  # ... and at most 60%
+    # Only strategies in entry_kinds share the exposure budget (False = old behaviour, where
+    # switched-off strategies kept a share they could never use).
+    budget_live_only: bool = True
 
 
 DEFAULT = BotConfig()
@@ -134,6 +140,7 @@ LIVE = replace(
     entry_kinds=frozenset({"nl"}),  # only buy on good news (no shorts, momentum, dip, fade, crypto)
     skip_leveraged_etfs=True,  # no 2x/3x funds
     one_entry_per_day=True,  # no same-day re-buy (SLGL x3 on 2026-12-01; 12-mo test: no change)
+    close_switched_off=True,  # 2026-12-03: $42k of old-rule shorts were still open
     stop_atr_mult=1.0,  # stops 1x daily ATR away ...
     max_stop_pct=8.0,  # ... at most 8%; risk per trade stays 1%, so positions are smaller
 )
