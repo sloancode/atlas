@@ -25,7 +25,7 @@ from pathlib import Path
 import pandas as pd
 
 from app.services.trading import strategies
-from app.services.trading.config import DEFAULT, LIVE
+from app.services.trading.config import DEFAULT, LIVE, BotConfig
 from app.services.trading.learning import learn, trades_from_orders
 from app.services.trading.planner import (
     ET,
@@ -231,6 +231,7 @@ def state_from_responses(
     assets=None,
     crypto_bars=None,
     drawdown_reset: date | None = None,
+    cfg: BotConfig = LIVE,
 ) -> tuple[State, list[dict]]:
     """Build planner input from Alpaca responses (raw or connector-wrapped)."""
     account = account or {}
@@ -285,7 +286,9 @@ def state_from_responses(
         closed_raw, DEFAULT.order_prefix, DEFAULT.learn_window, DEFAULT.learn_min_trades
     )
     # Several strategies side by side: status, size and exposure budget each (strategies.py)
-    alloc = strategies.allocate(trades_from_orders(closed_raw, DEFAULT.order_prefix), DEFAULT, now)
+    # cfg (the rules the plan will use) decides which strategies may still open trades, so
+    # switched-off ones don't hold back budget (strategies.allocate).
+    alloc = strategies.allocate(trades_from_orders(closed_raw, cfg.order_prefix), cfg, now)
     size_mult = {k: a.mult for k, a in alloc.items()}
     allocation = strategies.report(alloc)
     hist = history or {}

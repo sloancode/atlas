@@ -270,6 +270,10 @@ def summarize(report: dict) -> str:
         )
     elif pm.get("error"):
         parts.append(f"predictions ERROR {str(pm['error'])[:100]}")
+    elif pm.get("priced"):  # a full check that bet nothing: say how close it came
+        best = (pm.get("best_ideas") or [{}])[0]
+        edge = f", best edge {best['edge']:+.2f} ({best['symbol']})" if best.get("symbol") else ""
+        parts.append(f"predictions: {pm['priced']}{edge}, {pm.get('status', '')}")
     return " | ".join(parts)
 
 

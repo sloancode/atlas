@@ -223,7 +223,8 @@ class FakeBroker:
                 ]
             }
         if path.endswith("/events"):
-            assert params["series_symbols"] == "KXCPI"
+            asked = params["series_symbols"].split(",")
+            assert asked[0] == "KXBTCD" and "KXCPI" in asked and "KXNFL" not in asked
             return {"events": [{"symbol": "KXCPI-26DEC", "status": "active"}]}
         if path.endswith("/contracts"):
             return {
@@ -374,3 +375,51 @@ def test_claude_spend_is_paced_over_the_month(monkeypatch):
     c = contract("KXA-1-X")
     note = pm.claude_forecasts([c], {"KXA-1-X": (0.4, 0.42)}, st, NOW, CFG, FakeClaude(0.6))
     assert note.startswith("Claude resting") and st["forecasts"] == {}
+
+
+def test_crypto_series_are_always_looked_up_first():
+    class Many(FakeBroker):
+        def get(self, base, path, params=None):
+            if path.endswith("/series"):  # lots of wanted series, none of them crypto
+                return {
+                    "series": [{"symbol": f"KXE{i}", "category": "Economics"} for i in range(99)]
+                }
+            if path.endswith("/events"):
+                self.calls.append(params["series_symbols"])
+                return {"events": []}
+            raise AssertionError(path)
+
+    b = Many()
+    pm.discover(b, NOW, CFG)
+    asked = ",".join(b.calls).split(",")
+    assert set(pm.CRYPTO_SERIES) <= set(asked) and len(asked) == CFG.max_series
+
+
+def test_server_line_says_how_close_predictions_came():
+    from app.services.trading import server
+
+    line = server.summarize(
+        {
+            "plan": [],
+            "predictions": {
+                "priced": "40 of 50 markets have a two-sided Yes quote",
+                "status": "ok",
+                "best_ideas": [{"symbol": "KXBTCD-X-T1", "edge": 0.031}],
+                "orders": [],
+            },
+        }
+    )
+    assert "40 of 50" in line and "+0.03" in line
+
+
+def test_predict_check_shows_the_last_server_cycle(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATLAS_REPORT_DIR", str(tmp_path))
+    assert "no saved" in pm.last_cycle()
+    (tmp_path / "2026-12-03.jsonl").write_text(
+        json.dumps({"predictions": {"priced": "3 of 9", "skipped": list(range(9))}})
+        + "\n"
+        + json.dumps({"plan": []})
+        + "\n"
+    )
+    last = pm.last_cycle()
+    assert last["priced"] == "3 of 9" and len(last["skipped"]) == 5

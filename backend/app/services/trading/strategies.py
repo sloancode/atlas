@@ -109,8 +109,17 @@ def allocate(trades: list[Trade], cfg: BotConfig, now: datetime) -> dict[str, Al
             note,
         )
 
-    # Share the stock exposure limit by weight.
-    weights = {k: out[k].mult * (1 + max(out[k].avg_ret_pct, 0.0)) for k in STOCK_KINDS if k in out}
+    # Share the stock exposure limit by weight, among the strategies that may still open trades
+    # (cfg.entry_kinds). A switched-off strategy gets no budget: before 2026-12-03 it still held
+    # a share it could never use, so the one live strategy ran out of room (1-share buys).
+    live = [k for k in STOCK_KINDS if k in out]
+    if cfg.entry_kinds is not None and cfg.budget_live_only:
+        for k in live:
+            if k not in cfg.entry_kinds:
+                out[k].cap_pct = 0.0
+                out[k].note = (out[k].note + "; " if out[k].note else "") + "switched off"
+        live = [k for k in live if k in cfg.entry_kinds]
+    weights = {k: out[k].mult * (1 + max(out[k].avg_ret_pct, 0.0)) for k in live}
     total = sum(weights.values())
     for k, w in weights.items():
         if out[k].mult <= 0 or total <= 0:

@@ -18,6 +18,9 @@ on:
       check_from:
         description: "First day of the check period, YYYY-MM-DD (blank = last third)"
         default: ""
+      data_run_id:
+        description: "Reuse the backtest-data of this earlier run id (blank = cache/download)"
+        default: ""
 
 concurrency:
   group: backtest-long
@@ -25,6 +28,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read  # data_run_id: download an earlier run's backtest-data artifact
 
 jobs:
   data:
@@ -62,14 +66,23 @@ jobs:
       - name: Last day
         id: end
         run: echo "end=$(TZ=America/New_York date -d yesterday +%F)" >> "$GITHUB_OUTPUT"
+      - name: Earlier run's data
+        if: inputs.data_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: backtest-data
+          path: backend/bt-data
+          run-id: ${{ inputs.data_run_id }}
+          github-token: ${{ github.token }}
       - name: Cached data
         id: cache
+        if: inputs.data_run_id == ''
         uses: actions/cache@v4
         with:
           path: backend/bt-data/data.json.gz
           key: backtest-data-${{ inputs.days || '365' }}-${{ steps.end.outputs.end }}
       - name: Download
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: inputs.data_run_id == '' && steps.cache.outputs.cache-hit != 'true'
         env:
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
           ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}

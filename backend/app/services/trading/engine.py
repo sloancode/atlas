@@ -618,6 +618,7 @@ def run(
             assets=data.get("assets"),
             crypto_bars=data["crypto_bars"],
             drawdown_reset=reset,
+            cfg=cfg,
         )
         plan = make_plan(state, cfg)
         plan.skipped.extend(skipped)
