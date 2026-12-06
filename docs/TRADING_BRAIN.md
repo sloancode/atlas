@@ -20,8 +20,8 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 1. Audit and plan | done (Dec 6, 2026) |
 | 2. Foundation: config, modes, database, memory records, activity log, backups | done |
 | 3. Obsidian notes: folder tree, system notes, safe note writer, record notes | done |
-| 4. Search (keyword, filters, similar setups) | planned |
-| 5. Research pipeline (Alpaca, SEC, RSS, FRED, breadth) | planned |
+| 4. Search (keyword, filters, similar setups, combined ranking) | done |
+| 5. Research pipeline (Alpaca prices and news, RSS, FRED, SEC filings, facts, Form 4) | done |
 | 7. Swing backtester and validation | planned (before agents) |
 | 6. Research agents | planned |
 | 8. Trade journal and prediction tracking | planned |
@@ -76,7 +76,12 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain check    # integrity, broken links, missing append-only guards
 .venv/bin/python -m app.brain backup   # gzipped copy into brain-backups/
 .venv/bin/python -m app.brain notes    # create Trading-Brain/ folders in the vault (safe to repeat)
+.venv/bin/python -m app.brain search "export ban" --ticker NVDA --days 365
+.venv/bin/python -m app.brain ingest   # today's research download (--steps prices,news)
 ```
+
+On the server the same commands run with the settings loaded through the helper:
+`atlas-bot brain status`, `atlas-bot brain ingest`, `atlas-bot brain search "words" --ticker NVDA`.
 
 ## Notes in Obsidian (phase 3)
 
@@ -90,6 +95,54 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 - Record notes show properties (id, ticker, evidence, source, published, retrieved, flags),
   a "historical record" line, corrections as separate `v2`, `v3` notes, and outside text as an
   escaped quote, so nothing from the web can run as Obsidian code or links.
+
+## Search (phase 4)
+
+`app/brain/retrieval.py`:
+
+- `keyword()`: full-text search with BM25 ranking. Every word is quoted, so search text can't
+  inject search operators.
+- `recent()`: filters only: ticker, category, sector, event type, strategy, regime, source,
+  evidence, market, date range. Latest versions only unless `all_versions=True`.
+- `similar()`: "similar setups / similar market conditions" by comparing numeric features
+  stored in a record's `meta["features"]` (e.g. RSI, ATR %, gap, relative volume), each scaled
+  by its spread. Records sharing fewer than 2 features are skipped.
+- `search()`: combines them. Score = 0.65 relevance + 0.2 source reliability + 0.15 recency
+  (30-day half-life), halved for outdated or disputed records. Relevance dominates, so a
+  closely matching old record beats an unrelated new one.
+- `context_for()`: what an agent sees before a decision: hits with their age, flags and
+  coverage, the number of independent stories, and warnings (fewer than 5 observations is
+  "not a statistical pattern"; historical or flagged results). An empty memory returns
+  `found: 0` and "Do not assume any".
+- Text-embedding ("semantic") search is **not available** (no embedding model or key). Every
+  result says so.
+
+## Research pipeline (phase 5)
+
+`python -m app.brain ingest` runs these steps. Each runs on its own: a failing source is
+written to the activity log and the report, and the other steps still run.
+
+| Step | Source | Stored as |
+|---|---|---|
+| prices | Alpaca daily bars (split and dividend adjusted, IEX feed), incremental, 50 symbols per call | `daily_bars`, plus a freshness check against Alpaca's market calendar |
+| news | Alpaca news since the last run (at most 3 days back); articles naming more than 3 stocks are skipped | memory records, evidence `reported`, event type guessed from keywords |
+| rss | Yahoo and Google headlines for the universe's stocks, 1 request a second | memory records; a headline already stored from another outlet becomes extra coverage |
+| macro | FRED public CSVs: 10y and 2y yields, curve, fed funds, CPI, unemployment, payrolls, dollar, high-yield spread, VIX, oil | `macro_series` |
+| filings | SEC 8-K / 10-Q / 10-K of the last 30 days (8-K item 2.02 = earnings release) and Form 4 insider trades | memory records (evidence `verified`), `insider_trades` |
+| facts | SEC XBRL company facts (revenue, profits, EPS, cash flow, capex, cash, debt, equity, shares), cached a week | `fundamentals`, with each value's filing date |
+
+- **Point in time:** `market_data.bars(until=day)` never returns later days;
+  `sec.known_on(ticker, concept, day)` only returns numbers filed by that day (a later
+  restatement is ignored); `sec.insider_summary(ticker, day)` only counts filings made by then.
+- **Universe:** `app/brain/universe.py`, about 125 liquid ETFs and large stocks with sectors.
+  Add more with `ATLAS_BRAIN_UNIVERSE_EXTRA=ABC,XYZ`. It is today's list, so backtests on it have
+  survivorship bias; they say so.
+- **SEC contact line:** the SEC steps need `ATLAS_BRAIN_SEC_USER_AGENT="Your Name you@email"`
+  (add it with `atlas-bot settings`). It is separate from the bot's `SEC_USER_AGENT`, so setting
+  it can't change trading. Without it those steps report "unavailable".
+- **Downloads** (`fetch.py`): cached in the `cache` table, paced per provider, 429/5xx retried,
+  responses over 30 MB refused, every call counted in `api_usage`. Remote RSS and Form 4 XML is
+  read with small regexes, never an XML parser; RSS links that aren't `https://` are dropped.
 
 ## What needs no key, and what is not available
 

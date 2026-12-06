@@ -1,0 +1,116 @@
+"""The daily research download: each step runs on its own, so one failing source never stops
+the others, and every failure, stale price and missing symbol is written down.
+
+Steps (all free; none needs a new key):
+    prices    Alpaca daily bars for the universe            (paper keys, already on the server)
+    news      Alpaca news since the last run                (paper keys)
+    rss       Yahoo + Google headlines for universe stocks   (no key)
+    macro     FRED yields, inflation, jobs, dollar, credit   (no key)
+    filings   SEC 8-K/10-Q/10-K events and Form 4 trades     (needs ATLAS_BRAIN_SEC_USER_AGENT)
+    facts     SEC company numbers (cached a week)            (needs ATLAS_BRAIN_SEC_USER_AGENT)
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+from app.brain import activity, macro, market_data, news_ingest, sec, universe
+from app.brain.db import utcnow
+from app.brain.fetch import Fetcher
+
+STEPS = ("prices", "news", "rss", "macro", "filings", "facts")
+
+
+def broker_from_env():
+    from app.services.trading.engine import PaperBroker
+
+    return PaperBroker(
+        os.environ.get("ALPACA_API_KEY_ID", "").strip(),
+        os.environ.get("ALPACA_API_SECRET_KEY", "").strip(),
+    )
+
+
+def run(
+    conn: sqlite3.Connection,
+    broker=None,
+    steps: tuple[str, ...] = STEPS,
+    now: datetime | None = None,
+    fetchers: dict[str, Fetcher] | None = None,
+) -> dict[str, Any]:
+    now = now or utcnow()
+    fetchers = dict(fetchers or {})
+    syms = universe.symbols()
+    stocks = [s for s in syms if not universe.is_etf(s)]
+    report: dict[str, Any] = {"at": now.isoformat(timespec="seconds"), "steps": {}}
+
+    def step(name: str, fn) -> None:
+        if name not in steps:
+            return
+        try:
+            out = fn()
+        except sec.SecUnavailable as exc:
+            out = {"unavailable": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - isolate every step
+            out = {"failed": f"{type(exc).__name__}: {exc}"}
+        report["steps"][name] = out
+        bad = out.get("failed") or out.get("errors") or out.get("unavailable")
+        activity.record(
+            conn, "ingest", name, str(out)[:1500], level="warning" if bad else "info", now=now
+        )
+
+    def needs_broker():
+        if broker is None:
+            raise RuntimeError("Alpaca keys not set (ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY)")
+        return broker
+
+    def prices():
+        b = needs_broker()
+        from app.services.trading.engine import data_feed
+
+        out = market_data.update(conn, b, syms, now, feed=data_feed())
+        out["freshness"] = market_data.freshness(conn, syms, market_data.expected_day(b, now))
+        out["freshness"]["fresh"] = len(out["freshness"]["fresh"])
+        return out
+
+    def news():
+        b = needs_broker()
+        since = news_ingest.default_since(conn, now)
+        return news_ingest.ingest_alpaca(conn, b, set(syms), since, now)
+
+    def rss_step():
+        for src in ("yahoo", "google"):
+            fetchers.setdefault(
+                src,
+                Fetcher(
+                    conn,
+                    f"{src}_rss",
+                    min_interval=1.0,
+                    user_agent="Mozilla/5.0 (compatible; atlas-research)",
+                ),
+            )
+        since = news_ingest.default_since(conn, now)
+        return news_ingest.ingest_rss(
+            conn, {k: fetchers[k] for k in ("yahoo", "google")}, stocks, since, now
+        )
+
+    def macro_step():
+        fetchers.setdefault("fred", Fetcher(conn, "fred", min_interval=0.5))
+        return macro.update(conn, fetchers["fred"], now=now)
+
+    def sec_fetcher() -> Fetcher:
+        if "sec" not in fetchers:
+            fetchers["sec"] = sec.fetcher(conn)
+        return fetchers["sec"]
+
+    step("prices", prices)
+    step("news", news)
+    step("rss", rss_step)
+    step("macro", macro_step)
+    step("filings", lambda: sec.update_filings(conn, sec_fetcher(), stocks, now=now))
+    step("facts", lambda: sec.update_fundamentals(conn, sec_fetcher(), stocks, now=now))
+    for f in fetchers.values():
+        f.close()
+    return report

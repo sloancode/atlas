@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -34,6 +34,8 @@ APPEND_ONLY = (
     "backtests",
     "activity_log",
     "api_usage",
+    "fundamentals",
+    "insider_trades",
 )
 
 SCHEMA = """
@@ -253,6 +255,72 @@ CREATE TABLE IF NOT EXISTS cache (
 """
 
 
+# Schema v2 (phase 5): market data, macro series, SEC company facts and insider trades.
+# daily_bars and macro_series are re-downloadable market data, not research: rows may be
+# replaced (split adjustments change old prices). fundamentals and insider_trades are facts as
+# filed with the SEC, so they are append-only; an amended filing is a new row.
+SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS daily_bars (
+    symbol TEXT NOT NULL,
+    day TEXT NOT NULL,               -- trading day, YYYY-MM-DD (New York)
+    open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL,
+    volume REAL NOT NULL,
+    vwap REAL,
+    trades INTEGER,
+    feed TEXT NOT NULL,              -- iex | sip
+    adjustment TEXT NOT NULL,        -- all = split and dividend adjusted
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (symbol, day),
+    CHECK (high >= low AND close > 0 AND volume >= 0)
+);
+CREATE TABLE IF NOT EXISTS macro_series (
+    series TEXT NOT NULL,            -- FRED id, e.g. DGS10
+    day TEXT NOT NULL,
+    value REAL NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (series, day)
+);
+CREATE TABLE IF NOT EXISTS fundamentals (
+    id INTEGER PRIMARY KEY,
+    cik INTEGER NOT NULL,
+    ticker TEXT,
+    concept TEXT NOT NULL,           -- us-gaap tag, e.g. Revenues
+    unit TEXT NOT NULL,
+    period_start TEXT,
+    period_end TEXT NOT NULL,
+    fiscal_year INTEGER,
+    fiscal_period TEXT,              -- FY | Q1 | Q2 | Q3
+    form TEXT NOT NULL,
+    filed TEXT NOT NULL,             -- when the market could first know it (point in time)
+    accession TEXT NOT NULL,
+    value REAL NOT NULL,
+    fetched_at TEXT NOT NULL,
+    UNIQUE (cik, concept, unit, period_end, period_start, accession)
+);
+CREATE INDEX IF NOT EXISTS fundamentals_ticker ON fundamentals(ticker, concept, filed);
+CREATE TABLE IF NOT EXISTS insider_trades (
+    id INTEGER PRIMARY KEY,
+    accession TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    ticker TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    role TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    code TEXT NOT NULL,  -- P open-market buy, S open-market sale, A award, M option, ...
+    shares REAL NOT NULL,
+    price REAL,
+    acquired INTEGER NOT NULL CHECK (acquired IN (0, 1)),
+    filed TEXT NOT NULL,
+    url TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    UNIQUE (accession, line)
+);
+CREATE INDEX IF NOT EXISTS insider_ticker ON insider_trades(ticker, trade_date);
+"""
+
+MIGRATIONS = {1: SCHEMA, 2: SCHEMA_V2}
+
+
 class BrainDBError(RuntimeError):
     pass
 
@@ -270,9 +338,9 @@ def iso(dt: datetime | None) -> str | None:
     return dt.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def _guards() -> str:
+def _guards(tables: tuple[str, ...] = APPEND_ONLY) -> str:
     out = []
-    for t in APPEND_ONLY:
+    for t in tables:
         for op in ("UPDATE", "DELETE"):
             out.append(
                 f"CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t} BEGIN "
@@ -306,7 +374,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     if current == SCHEMA_VERSION:
         return
     with conn:
-        conn.executescript(SCHEMA + _guards())
+        for version in range(current + 1, SCHEMA_VERSION + 1):
+            conn.executescript(MIGRATIONS[version])
+        conn.executescript(_guards())
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
