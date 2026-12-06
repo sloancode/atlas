@@ -22,7 +22,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 3. Obsidian notes: folder tree, system notes, safe note writer, record notes | done |
 | 4. Search (keyword, filters, similar setups, combined ranking) | done |
 | 5. Research pipeline (Alpaca prices and news, RSS, FRED, SEC filings, facts, Form 4) | done |
-| 7. Swing backtester and validation | planned (before agents) |
+| 7. Swing backtester and validation | done |
 | 6. Research agents | planned |
 | 8. Trade journal and prediction tracking | planned |
 | 9. Daily, weekly, monthly reports and dashboards | planned |
@@ -78,6 +78,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain notes    # create Trading-Brain/ folders in the vault (safe to repeat)
 .venv/bin/python -m app.brain search "export ban" --ticker NVDA --days 365
 .venv/bin/python -m app.brain ingest   # today's research download (--steps prices,news)
+.venv/bin/python -m app.brain backtest # test all swing strategies (--strategy breakout)
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -143,6 +144,34 @@ written to the activity log and the report, and the other steps still run.
 - **Downloads** (`fetch.py`): cached in the `cache` table, paced per provider, 429/5xx retried,
   responses over 30 MB refused, every call counted in `api_usage`. Remote RSS and Form 4 XML is
   read with small regexes, never an XML parser; RSS links that aren't `https://` are dropped.
+
+## Swing backtester and validation (phase 7)
+
+`app/brain/swing.py` (strategies and simulator), `validation.py`, `metrics.py`.
+
+**Strategies** (each documents its hypothesis, when it may work or fail, and its rules):
+momentum, trend_following, breakout, pullback, mean_reversion, relative_strength,
+sector_rotation (sector ETFs, monthly), pead (post-earnings drift, using SEC 8-K 2.02 filing
+days). Long only. 1% of equity at risk to the stop, at most 15% per position, 8 positions.
+
+**Honesty rules in the simulator:** indicators use only past data; signals at a close are
+filled at the next open plus slippage (10 bps a side by default); a stop the price gaps
+through fills at the open; if a day touches both stop and target, the stop counts; no
+margin. Tests check each rule, including that rewriting future prices can't change past
+trades.
+
+**Validation** (`python -m app.brain backtest`): the usable history (after the first 200
+days) is split 60/20/20 into train, validation and test, and a walk-forward run (tune on
+252 days, trade the next 63, step 63) with at most 9 parameter combinations. The test period
+is split by SPY regime (up/down x calm/volatile). The verdict is "validated" only if, out of
+sample: 30+ trades, positive after costs, profit factor >= 1.1, Sharpe >= buy-and-hold SPY,
+drawdown <= 1.5x SPY's. Passing means "worth paper-testing", nothing more, and never changes
+live trading. Every run is stored in `backtests` (with its full config and code version) and
+the strategy in `strategy_versions`; notes go to `04-Strategies/` in the vault.
+
+Metrics: total and annual return, max drawdown, Sharpe, Sortino, profit factor, win rate,
+average win and loss, expectancy, trades, average hold, turnover, exposure, costs, and the
+same numbers for SPY buy-and-hold.
 
 ## What needs no key, and what is not available
 

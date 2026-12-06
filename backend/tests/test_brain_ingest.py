@@ -499,3 +499,19 @@ def test_universe_has_sectors_and_extras(monkeypatch):
     assert syms[0] == "SPY" and syms[-2:] == ("ABC", "XYZ") and len(syms) == len(set(syms))
     assert universe.sector_of("NVDA") == "Semiconductors" and universe.sector_of("ABC") == "Unknown"
     assert universe.is_etf("XLK") and not universe.is_etf("AAPL")
+
+
+@respx.mock
+def test_rss_feed_that_rate_limits_is_left_alone_for_the_day(conn):
+    google = respx.get(url__startswith="https://news.google.com/").respond(429)
+    yahoo = respx.get(url__startswith="https://feeds.finance.yahoo.com/").respond(text=RSS)
+    out = news_ingest.ingest_rss(
+        conn,
+        {"google": fetcher(conn, "google_rss"), "yahoo": fetcher(conn, "yahoo_rss")},
+        ["AAPL", "MSFT", "NVDA"],
+        NOW - timedelta(days=1),
+        NOW,
+    )
+    assert out["rate_limited"] == ["google"]
+    assert google.call_count == 3  # one symbol (first try + two retries), then stopped
+    assert yahoo.call_count == 3 and out["new"] == 3
