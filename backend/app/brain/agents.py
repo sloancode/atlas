@@ -530,7 +530,7 @@ def history_analyst(
     cutoff = pd.Timestamp(day) - pd.Timedelta(
         days=35
     )  # forward 20 trading days must be known by `day`
-    rows = []
+    rows, syms = [], []
     for s in symbols or universe.symbols():
         if frames is not None:
             if s not in frames:
@@ -544,6 +544,7 @@ def history_analyst(
         cut = ff[ff.index <= cutoff]
         if len(cut):
             rows.append(cut)
+            syms.append(np.full(len(cut), s, dtype=object))
     if not rows:
         rep.stance = "unavailable"
         rep.warnings.append("no price history stored")
@@ -558,6 +559,16 @@ def history_analyst(
     fwd = hist["fwd20_pct"].to_numpy()[idx]
     base = hist["fwd20_pct"].to_numpy()
     n = len(idx)
+    sym_all = np.concatenate(syms)
+    worst = idx[np.argsort(fwd)[:5]]
+    rep.metrics["worst_similar"] = [
+        {
+            "symbol": str(sym_all[i]),
+            "day": str(hist.index[i].date()),
+            "fwd20_pct": _r(float(hist["fwd20_pct"].iloc[i])),
+        }
+        for i in worst
+    ]
     rep.metrics.update(
         observations=n,
         avg_fwd20_pct=_r(fwd.mean()),

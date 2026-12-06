@@ -75,7 +75,7 @@ class Task:
 
 TASKS: dict[str, Task] = {
     "quick": Task("ATLAS_BRAIN_CLAUDE_QUICK_MODEL", "claude-haiku-5-5", "low", 1500),
-    "review": Task("ATLAS_BRAIN_CLAUDE_REVIEW_MODEL", "claude-sonnet-5-5", "medium", 3000),
+    "review": Task("ATLAS_BRAIN_CLAUDE_REVIEW_MODEL", "claude-sonnet-5-5", "medium", 4000),
     "deep": Task("ATLAS_BRAIN_CLAUDE_REVIEW_MODEL", "claude-sonnet-5-5", "high", 6000),
 }
 

@@ -29,7 +29,8 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 10. Replay evaluation | done |
 | 11. Paper-trading readiness gates | done (real paper orders not built: owner decision) |
 | 2-B. Performance truth engine (forecasts from research, scan and the live bot, scored at 1/5/20/60 days) | done |
-| 2-H core. Research-side Claude layer (caps, cache, cost log); no agent uses it yet | done |
+| 2-H core. Research-side Claude layer (caps, cache, cost log) | done |
+| 2-C. Independent adversarial reviewer + research rebuttal | done |
 
 ## Operating modes (`ATLAS_BRAIN_MODE`)
 
@@ -53,7 +54,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v5)
+## Database tables (schema v6)
 
 | Table | Holds |
 |---|---|
@@ -67,6 +68,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `predictions`, `prediction_outcomes` | measurable forecasts with a fixed horizon, and their scores |
 | `forecasts`, `forecast_outcomes` | truth engine: one row per idea and horizon (1/5/20/60 days), and its score |
 | `llm_calls` | every research-side Claude attempt: agent, task, model, prompt version, tokens, cost, status |
+| `adversarial_reviews` | each challenge of a proposed trade, the rebuttal, and the verdict before and after |
 | `proposals`, `trade_events`, `risk_checks` | trade theses (also rejected ones), simulated trade life, risk verdicts |
 | `strategy_versions`, `backtests` | every strategy version and every test run with its full config |
 | `activity_log`, `api_usage` | what each part did, and how many calls each provider got |
@@ -321,7 +323,44 @@ bot's analyst and its $20/month cap.
 - **Report.** `claude` prints spend and calls by agent and writes
   `09-Dashboards/Claude usage.md` (also refreshed by the daily run). `claude --check` makes one
   tiny Haiku call (well under $0.001) to prove the key works.
-- **Limit.** No research agent uses it yet; the adversarial reviewer (phase 2-C) is the first.
+- **Users.** The adversarial reviewer and its rebuttal (phase 2-C).
+
+## Adversarial reviewer (phase 2-C)
+
+`app/brain/adversary.py`, run by `research_and_record` (so by `research`, `scan` and the daily
+run; never by replays).
+
+- **Who gets reviewed.** Every idea with a trade proposal that the agents did not already
+  reject (strong candidate or watchlist). At most `ATLAS_BRAIN_ADVERSARY_MAX` (default 5)
+  Claude reviews a day, inside the research spend caps.
+- **Independent.** A Sonnet call that sees the thesis (side, entry, stop, hold, strategy, the
+  supportive agents' arguments) and every agent's facts and warnings, plus the worst outcomes
+  among the most similar past setups. It does **not** see the verdict, the agents' stances or
+  any confidence.
+- **What it must answer.** Nine checks (contradicting evidence, priced in, hidden risks,
+  technical deterioration, weaker fundamentals, unfavourable regime, misleading history,
+  outdated information, sources not independent), each yes/no/unclear with the fact behind it;
+  then the six required answers: strongest argument against, most important overlooked risk,
+  evidence that would invalidate the thesis, alternative interpretation, similar past failures
+  (only from the data), and reject / monitor / further review. Generic bearish text is not
+  allowed; weak objections must be marked minor.
+- **Rebuttal.** When objections are substantial, the research side answers once (a second call
+  that does see the verdict): accept, partly or dispute each objection, then a revised view
+  (unchanged, weaker, abandon).
+- **No forced consensus.** Both texts are kept in `adversarial_reviews` and in the research note.
+  Only two one-way effects: a strong candidate becomes watchlist while the reviewer recommends
+  reject or further review; if the rebuttal abandons the thesis, the idea becomes rejected. The
+  journal, ledger and truth engine get the verdict after the review. The reviewer never
+  upgrades an idea and never touches the risk check.
+- **Fallback.** No key, a cap, an API error or the daily limit: a rule-based review fills the
+  same fields from the agents' own warnings, is labelled "not an independent review" and never
+  changes the verdict.
+- **Notes.** Each research note gets "Adversarial review" and "Research side's rebuttal"
+  sections; `05-Trade-Intelligence/Trade-Proposals/Adversarial reviews.md` lists the last 30
+  days (reviewer, recommendation, verdict before and after, rebuttal, cost).
+- **Limits.** Prompts are untested against the live API until the first server run; whether
+  the reviewer's rejections actually avoid losers is only measurable once the truth engine
+  has scored enough reviewed ideas (30+).
 
 ## Swing backtester and validation (phase 7)
 

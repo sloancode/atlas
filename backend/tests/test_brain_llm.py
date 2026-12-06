@@ -116,7 +116,7 @@ def test_same_request_is_cached_for_free(conn):
 
 def test_daily_cap_counts_worst_case_before_calling(conn, monkeypatch):
     monkeypatch.setenv("ATLAS_BRAIN_CLAUDE_DAILY_USD", "0.002")
-    # Sonnet with 3000 output tokens could cost $0.03: refused without calling
+    # Sonnet with 4000 output tokens could cost $0.04: refused without calling
     client = FakeClient([])
     r = ask(conn, client, task="review")
     assert not r.ok and r.status == "daily_cap" and "cap $0.00" in r.reason
@@ -124,13 +124,13 @@ def test_daily_cap_counts_worst_case_before_calling(conn, monkeypatch):
 
 
 def test_spend_today_and_month_add_up(conn, monkeypatch):
-    monkeypatch.setenv("ATLAS_BRAIN_CLAUDE_MONTHLY_USD", "0.05")
+    monkeypatch.setenv("ATLAS_BRAIN_CLAUDE_MONTHLY_USD", "0.06")
     big = resp(inp=10_000, out=4_000)  # Sonnet: $0.02 in + $0.04 out
     client = FakeClient([resp(inp=1000, out=1000)])
     assert ask(conn, client, task="review").ok  # $0.012
     client.answers.append(big)
     r = ask(conn, client, task="review", data={"other": 1})
-    # $0.012 spent + up to ~$0.03 worst case still fits under $0.05
+    # $0.012 spent + up to ~$0.04 worst case still fits under $0.06
     assert r.ok
     r = ask(conn, client, task="review", data={"third": 1})
     assert r.status == "monthly_cap" and len(client.answers) == 0
@@ -140,7 +140,7 @@ def test_spend_today_and_month_add_up(conn, monkeypatch):
 
 
 def test_day_resets_at_midnight_eastern(conn, monkeypatch):
-    monkeypatch.setenv("ATLAS_BRAIN_CLAUDE_DAILY_USD", "0.035")
+    monkeypatch.setenv("ATLAS_BRAIN_CLAUDE_DAILY_USD", "0.045")
     client = FakeClient([resp(inp=1000, out=1000)])
     assert ask(conn, client, task="review").ok  # $0.012 at 6 PM ET
     r = ask(conn, client, task="review", data={"b": 1}, now=NOW + timedelta(hours=5))

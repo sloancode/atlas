@@ -13,7 +13,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from app.brain import agents, journal, market_data, memory, notes, risk
+from app.brain import adversary, agents, journal, llm, market_data, memory, notes, risk
 from app.brain.db import utcnow
 
 MODEL_VERSION = "rules-v1"  # no language model; bump when agent rules change
@@ -125,6 +125,8 @@ def note(result: dict[str, Any]) -> tuple[dict[str, Any], str]:
     if result["review"]["disagreements"]:
         lines += ["**Disagreements:** " + "; ".join(result["review"]["disagreements"]), ""]
     lines.append(f"*{result['review']['note']}*")
+    if result.get("adversary"):
+        lines += adversary.note_lines(result["adversary"])
     for r in result["reports"]:
         lines += ["", f"## {r['agent'].title()} ({r['stance']})", ""]
         lines += [f"- {notes.untrusted(f, 400)[2:]}" for f in r["findings"]]
@@ -141,6 +143,9 @@ def note(result: dict[str, Any]) -> tuple[dict[str, Any], str]:
         "record": result.get("record_id"),
         "model_version": result["model_version"],
     }
+    if result.get("adversary"):
+        props["adversary"] = result["adversary"]["review"]["recommendation"]
+        props["adversary_source"] = result["adversary"]["source"]
     return props, "\n".join(lines)
 
 
@@ -158,9 +163,11 @@ def research_and_record(
     day: date,
     strategy: str | None = None,
     now: datetime | None = None,
+    claude: llm.Claude | None = None,
 ) -> dict[str, Any]:
-    """Research with the simulated ledger's equity, positions and drawdown, then write the
-    idea and its predictions into the journal."""
+    """Research with the simulated ledger's equity, positions and drawdown, let the
+    adversarial reviewer challenge it, then write the idea and its predictions into the
+    journal (with the verdict after the review)."""
     led = journal.ledger(conn)
     out = research(
         conn,
@@ -172,7 +179,9 @@ def research_and_record(
         now=now,
         drawdown_pct=led["drawdown_pct"],
     )
+    out = adversary.apply(out, adversary.review(conn, out, claude, now))
     out["journal_id"] = journal.record(conn, out, now)
+    adversary.record(conn, out, out["journal_id"], now)
     return out
 
 
