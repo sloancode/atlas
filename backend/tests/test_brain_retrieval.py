@@ -176,4 +176,4 @@ def test_cli_search(monkeypatch, tmp_path, capsys):
     c.close()
     assert cli(["search", "guidance", "--ticker", "ACME", "--days", "30"]) == 0
     out = capsys.readouterr().out
-    assert "ACME Acme raises guidance" in out and "semantic search: unavailable" in out
+    assert "ACME Acme raises guidance" in out and "meaning-based search: off" in out

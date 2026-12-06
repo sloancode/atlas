@@ -43,7 +43,13 @@ def research(
     stock = agents.stock_analyst(conn, ticker, d, price)
     cat = agents.catalyst_analyst(conn, ticker, d, until=None if replay else now)
     hist = agents.history_analyst(
-        conn, ticker, d, tech.metrics.get("features") or {}, frames=frames
+        conn,
+        ticker,
+        d,
+        tech.metrics.get("features") or {},
+        frames=frames,
+        regime=reg.metrics.get("label"),
+        strategy=strategy,
     )
     if replay:
         val = agents.Report(

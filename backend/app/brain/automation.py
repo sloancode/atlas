@@ -19,6 +19,7 @@ from app.brain import (
     activity,
     adversary,
     db,
+    embeddings,
     evaluate,
     journal,
     llm,
@@ -62,6 +63,7 @@ def run_daily(
             return None
 
     ingest = step("ingest", lambda: pipeline.run(conn, broker, steps, now=now))
+    out["embed"] = step("embed", lambda: embeddings.index(conn, now=now))
     scan = step("scan", lambda: scanner.scan(conn))
     if scan and "candidates" in scan:
         out["scan_forecasts"] = step("forecasts", lambda: truth.record_scan(conn, scan, now))

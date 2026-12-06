@@ -32,6 +32,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 2-H core. Research-side Claude layer (caps, cache, cost log) | done |
 | 2-C. Independent adversarial reviewer + research rebuttal | done |
 | 2-D. Strategy promotion stages 1-6 with history | done |
+| 2-E. Hybrid memory: local meaning model, explained relevance, pre-research context | done |
 
 ## Operating modes (`ATLAS_BRAIN_MODE`)
 
@@ -55,7 +56,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v7)
+## Database tables (schema v8)
 
 | Table | Holds |
 |---|---|
@@ -71,6 +72,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `llm_calls` | every research-side Claude attempt: agent, task, model, prompt version, tokens, cost, status |
 | `adversarial_reviews` | each challenge of a proposed trade, the rebuttal, and the verdict before and after |
 | `strategy_stages` | strategy promotion history: one row per stage per assessment, plus owner approvals |
+| `record_embeddings` | meaning vectors for records (derived index, rebuildable; not history) |
 | `proposals`, `trade_events`, `risk_checks` | trade theses (also rejected ones), simulated trade life, risk verdicts |
 | `strategy_versions`, `backtests` | every strategy version and every test run with its full config |
 | `activity_log`, `api_usage` | what each part did, and how many calls each provider got |
@@ -98,6 +100,8 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain claude   # research Claude spend and calls (--check: one tiny paid call)
 .venv/bin/python -m app.brain promote  # walk every strategy through the promotion stages (after backtest)
 .venv/bin/python -m app.brain promote momentum --approve --by NAME  # owner approval, stage 6
+.venv/bin/python -m app.brain memory index  # embed new memory records (local model)
+.venv/bin/python -m app.brain memory NVDA   # what memory retrieves before researching NVDA, and why
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -129,15 +133,31 @@ On the server the same commands run with the settings loaded through the helper:
 - `similar()`: "similar setups / similar market conditions" by comparing numeric features
   stored in a record's `meta["features"]` (e.g. RSI, ATR %, gap, relative volume), each scaled
   by its spread. Records sharing fewer than 2 features are skipped.
-- `search()`: combines them. Score = 0.65 relevance + 0.2 source reliability + 0.15 recency
-  (30-day half-life), halved for outdated or disputed records. Relevance dominates, so a
-  closely matching old record beats an unrelated new one.
-- `context_for()`: what an agent sees before a decision: hits with their age, flags and
-  coverage, the number of independent stories, and warnings (fewer than 5 observations is
-  "not a statistical pattern"; historical or flagged results). An empty memory returns
-  `found: 0` and "Do not assume any".
-- Text-embedding ("semantic") search is **not available** (no embedding model or key). Every
-  result says so.
+- `semantic()` (phase 2-E): meaning-based matches from a small local model
+  (`app/brain/embeddings.py`: BAAI/bge-small-en-v1.5 via fastembed, CPU, no key, ~70 MB
+  downloaded once into `brain-models/` in the state folder). Each record's title and start of
+  its body is stored as a vector in `record_embeddings` (a rebuildable index keyed by model).
+  Cosine at or below 0.55 counts as unrelated.
+- `search()`: hybrid. Relevance = 0.6 meaning + 0.4 keywords for text (keywords only without
+  the model), plus numeric closeness for features. Score = 0.6 relevance + 0.15 context (same
+  stock, sector, market regime, strategy as the situation) + 0.15 source reliability + 0.1
+  recency (30-day half-life), halved for outdated or disputed records. Matches below 0.12
+  relevance are dropped, the same story from several outlets counts once, and without a
+  ticker filter no stock gets more than 3 places. Every hit lists **why** it was picked
+  ("close in meaning (0.82)", "same sector (Semiconductors)", "historical (40 days old)", ...)
+  and whether it is current or historical.
+- `context_for()`: what the history agent reads before a stock is analysed, in sections:
+  earlier records on the company, the same sector's news, comparable earnings events in the
+  sector, similar setups, the stock's past 20-day forecasts from the truth engine (how many
+  were right), and past mistakes in similar situations (wrong-direction losing forecasts in
+  the same sector or strategy, same regime first). Never anything recorded after the research
+  day. Warnings: fewer than 5 independent observations, how many results are historical,
+  flags, and when meaning-based search is off. An empty memory returns `found: 0` and "Do not
+  assume any". The findings (top 3 retrieved notes with reasons, past forecasts, past
+  mistakes) go into the research report, so the adversarial reviewer sees them too.
+- `memory index` embeds new records (the daily run does it after ingest); `memory TICKER`
+  prints the sections with reasons. `ATLAS_BRAIN_EMBEDDINGS=off` turns the model off; if the
+  model can't load, search runs without it and says so.
 
 ## Research pipeline (phase 5)
 
