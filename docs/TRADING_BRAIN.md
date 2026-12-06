@@ -23,7 +23,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 4. Search (keyword, filters, similar setups, combined ranking) | done |
 | 5. Research pipeline (Alpaca prices and news, RSS, FRED, SEC filings, facts, Form 4) | done |
 | 7. Swing backtester and validation | done |
-| 6. Research agents | planned |
+| 6. Research agents and independent risk layer | done |
 | 8. Trade journal and prediction tracking | planned |
 | 9. Daily, weekly, monthly reports and dashboards | planned |
 | 10-11. Evaluation and paper validation | planned |
@@ -79,10 +79,12 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain search "export ban" --ticker NVDA --days 365
 .venv/bin/python -m app.brain ingest   # today's research download (--steps prices,news)
 .venv/bin/python -m app.brain backtest # test all swing strategies (--strategy breakout)
+.venv/bin/python -m app.brain research NVDA  # every research agent on one stock (--strategy breakout)
 ```
 
 On the server the same commands run with the settings loaded through the helper:
-`atlas-bot brain status`, `atlas-bot brain ingest`, `atlas-bot brain search "words" --ticker NVDA`.
+`atlas-bot brain status`, `atlas-bot brain ingest`, `atlas-bot brain search "words" --ticker NVDA`,
+`atlas-bot brain backtest`, `atlas-bot brain research NVDA`.
 
 ## Notes in Obsidian (phase 3)
 
@@ -128,13 +130,14 @@ written to the activity log and the report, and the other steps still run.
 | prices | Alpaca daily bars (split and dividend adjusted, IEX feed), about 10 years on the first run (and once more if the stored history is shorter), then incremental, 50 symbols per call | `daily_bars`, plus a freshness check against Alpaca's market calendar |
 | news | Alpaca news since the last run (at most 3 days back); articles naming more than 3 stocks are skipped | memory records, evidence `reported`, event type guessed from keywords |
 | rss | Yahoo and Google headlines for the universe's stocks, 1 request a second | memory records; a headline already stored from another outlet becomes extra coverage |
-| macro | FRED public CSVs: 10y and 2y yields, curve, fed funds, CPI, unemployment, payrolls, dollar, high-yield spread, VIX, oil | `macro_series` |
+| macro | FRED public CSVs: 10y and 2y yields, curve, fed funds, CPI, unemployment, payrolls, dollar, high-yield spread, VIX, oil. If FRED doesn't deliver (it times out from some cloud servers), yields and the curve come from the US Treasury's daily yield-curve CSV and VIX from Cboe's VIX history CSV, the publishers FRED copies them from | `macro_series` |
 | filings | SEC 8-K / 10-Q / 10-K of the last 30 days (8-K item 2.02 = earnings release) and Form 4 insider trades | memory records (evidence `verified`), `insider_trades` |
 | facts | SEC XBRL company facts (revenue, profits, EPS, cash flow, capex, cash, debt, equity, shares), cached a week | `fundamentals`, with each value's filing date |
 
 - **Point in time:** `market_data.bars(until=day)` never returns later days;
-  `sec.known_on(ticker, concept, day)` only returns numbers filed by that day (a later
-  restatement is ignored); `sec.insider_summary(ticker, day)` only counts filings made by then.
+  `sec.known_on(ticker, concept, day)` and `sec.quarters(...)` only return numbers filed by
+  that day (a later restatement is ignored); `sec.quarters` derives a quarter from
+  year-to-date figures when a filing only states those (cash flow in a 10-Q, the 10-K year); `sec.insider_summary(ticker, day)` only counts filings made by then.
 - **Universe:** `app/brain/universe.py`, about 125 liquid ETFs and large stocks with sectors.
   Add more with `ATLAS_BRAIN_UNIVERSE_EXTRA=ABC,XYZ`. It is today's list, so backtests on it have
   survivorship bias; they say so.
@@ -144,6 +147,42 @@ written to the activity log and the report, and the other steps still run.
 - **Downloads** (`fetch.py`): cached in the `cache` table, paced per provider, 429/5xx retried,
   responses over 30 MB refused, every call counted in `api_usage`. Remote RSS and Form 4 XML is
   read with small regexes, never an XML parser; RSS links that aren't `https://` are dropped.
+
+## Research agents and risk layer (phase 6)
+
+`app/brain/agents.py`, `risk.py`, `research.py`. There is no AI model behind the agents (no
+`ANTHROPIC_API_KEY`): each one is a set of written rules over stored data, and its report lists
+its facts (with numbers and dates), its interpretation, its warnings, and the data it used.
+
+| Agent | Reads | Says |
+|---|---|---|
+| regime | SPY/QQQ (the bot's own `regime.py`), universe breadth, sector ETFs, XLY/XLP and HYG/IEF, FRED/Treasury/Cboe macro | strong uptrend / weak uptrend / sideways / downtrend, volatility, risk-on or off |
+| technical | the stock's prices | trend, averages, RSI, ATR, volume ratio, strength vs SPY, support/resistance, an invalidation level |
+| stock | SEC numbers filed by the day | revenue growth, net margin, free cash flow, debt/equity, rough P/E; a thesis and an opposing thesis |
+| catalyst | stored news and filings, last 10 days | distinct stories (the same story from three outlets counts once), verified filings, price move since |
+| history | similar past setups across the universe, plus memory | how many, forward 20-day returns vs all days, a t-statistic |
+| risk | `risk.py` | can reject; nothing overrides a rejection |
+| validation | stored backtests | the strategy's test-period verdict, or "not backtested" |
+| reviewer | the reports | one conclusion: strong candidate, watchlist, insufficient evidence, or rejected |
+
+- **No double counting:** the reviewer groups supportive reports by the data they read
+  (technical and history both read prices, so together they count once). "Strong candidate"
+  needs 2+ independent kinds of support, nothing against it, a strategy that passed its
+  backtest, and a passed risk check. Disagreements are named, never averaged away.
+- **Risk layer** (`RiskLimits`, changed only in code with the owner's approval): long only; a
+  stop and an invalidation are required; prices must be from the latest closed session; downside
+  is computed first (loss to the stop, worst 1-year overnight gap); 1% of equity at risk per
+  trade, at most 15% in one position, 35% in one sector, 40% in positions with 60-day
+  correlation ≥ 0.7; price ≥ $5; estimated ≥ $20M a day traded (IEX volume scaled up, an
+  estimate); daily range ≤ 6% of price; no entry within 3 days of an estimated earnings date
+  (last earnings 8-K + 91 days; "unknown" without 2 past filings, flagged); no new ideas when
+  the paper ledger is 15% below its peak. These limits are for research ideas; the live paper
+  bot keeps its own in `config.py`.
+- **Output:** each run is saved as a memory record (category `research`, evidence `derived`)
+  with every report inside, and written once to
+  `02-Company-Research/Company-Profiles/<date> <TICKER> research.md`.
+- Without SEC numbers the stock agent says "unavailable"; without news the catalyst agent says
+  so. Missing data is never filled in.
 
 ## Swing backtester and validation (phase 7)
 

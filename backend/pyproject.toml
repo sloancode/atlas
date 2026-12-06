@@ -49,3 +49,5 @@ ignore = ["S101", "B008", "UP046"]  # FastAPI Depends pattern; pydantic Generic 
 "app/brain/system_docs.py" = ["E501"]
 "app/brain/swing.py" = ["E501"]
 "app/brain/notes.py" = ["E501"]
+"app/brain/agents.py" = ["E501"]
+"app/brain/risk.py" = ["E501"]

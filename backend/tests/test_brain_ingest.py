@@ -534,3 +534,53 @@ def test_pipeline_reports_progress_per_step(conn):
     seen = []
     pipeline.run(conn, None, ("prices",), now=NOW, progress=seen.append)
     assert seen[0] == "prices: running..." and seen[1].startswith("prices: FAILED")
+
+
+TREASURY_TEXT = (
+    'Date,"1 Mo","2 Mo","3 Mo","1 Yr","2 Yr","5 Yr","10 Yr","30 Yr"\n'
+    "12/04/2026,4.30,4.31,4.32,4.10,3.90,3.95,4.20,4.50\n"
+    "12/03/2026,4.30,4.31,4.32,4.10,3.80,3.95,N/A,4.50\n"
+)
+VIX_TEXT = (
+    "DATE,OPEN,HIGH,LOW,CLOSE\n12/03/2026,15.1,16.0,14.9,15.5\n12/04/2026,15.5,17.0,15.2,16.25\n"
+)
+
+
+def test_parse_treasury_and_vix():
+    t = macro.parse_treasury(TREASURY_TEXT)
+    assert t["DGS10"] == [("2026-12-04", 4.2)]  # N/A skipped, never filled in
+    assert t["DGS2"] == [("2026-12-04", 3.9), ("2026-12-03", 3.8)]
+    assert t["T10Y2Y"] == [("2026-12-04", 0.3)]
+    assert macro.parse_vix(VIX_TEXT) == [("2026-12-03", 15.5), ("2026-12-04", 16.25)]
+    with pytest.raises(FetchError, match="unexpected columns"):
+        macro.parse_treasury("a,b\n1,2\n")
+
+
+@respx.mock
+def test_macro_falls_back_to_treasury_and_cboe_when_fred_times_out(conn):
+    respx.get(url__startswith=macro.FRED_CSV).mock(side_effect=httpx.ReadTimeout("x"))
+    tr = respx.get(url__startswith="https://home.treasury.gov/").respond(text=TREASURY_TEXT)
+    respx.get(macro.CBOE_VIX_CSV).respond(text=VIX_TEXT)
+    out = macro.update(
+        conn,
+        fetcher(conn, "fred"),
+        tuple(macro.SERIES),
+        now=NOW,
+        treasury=fetcher(conn, "treasury"),
+        cboe=fetcher(conn, "cboe"),
+    )
+    assert "not responding" in out["errors"][-1]
+    assert out["fallback"]["series"] == ["DGS10", "DGS2", "T10Y2Y", "VIXCLS"]
+    assert tr.call_count == 2  # this year and last year
+    assert macro.latest(conn, "VIXCLS") == [("2026-12-04", 16.25)]
+    assert macro.latest(conn, "T10Y2Y") == [("2026-12-04", 0.3)]
+
+
+@respx.mock
+def test_macro_skips_fallback_when_fred_works(conn):
+    respx.get(url__startswith=macro.FRED_CSV).respond(text="DATE,DGS10\n2026-12-01,4.1\n")
+    tr = respx.get(url__startswith="https://home.treasury.gov/").respond(text=TREASURY_TEXT)
+    out = macro.update(
+        conn, fetcher(conn, "fred"), ("DGS10",), now=NOW, treasury=fetcher(conn, "treasury")
+    )
+    assert "fallback" not in out and tr.call_count == 0

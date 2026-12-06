@@ -1,8 +1,13 @@
-"""Command line: python -m app.brain {status,backup,check}
+"""Command line: python -m app.brain <command>
 
 status   where the files are, the mode, and how many records of each kind exist
 check    database health (integrity, links, append-only guards); exit 1 on problems
 backup   write a gzipped copy to <state dir>/brain-backups (keeps the newest 7)
+notes    create the Trading-Brain folders and starter notes in the vault
+search   look things up in memory
+ingest   download prices, news, macro and SEC data
+backtest test the swing strategies (train/validation/test + walk-forward)
+research run every research agent on one ticker (research only, never trades)
 """
 
 from __future__ import annotations
@@ -12,22 +17,37 @@ import json
 import sys
 from datetime import timedelta
 
-from app.brain import activity, db, notes, pipeline, retrieval, swing, universe, validation
+from app.brain import (
+    activity,
+    db,
+    notes,
+    pipeline,
+    research,
+    retrieval,
+    swing,
+    universe,
+    validation,
+)
 from app.brain.config import BrainConfig, ModeError
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.brain")
     p.add_argument(
-        "command", choices=["status", "check", "backup", "notes", "search", "ingest", "backtest"]
+        "command",
+        choices=["status", "check", "backup", "notes", "search", "ingest", "backtest", "research"],
     )
-    p.add_argument("text", nargs="?", default="", help="words to search for (search only)")
+    p.add_argument(
+        "text", nargs="?", default="", help="search: words to look for; research: the ticker"
+    )
     p.add_argument("--ticker")
     p.add_argument("--category")
     p.add_argument("--days", type=int, help="only records from the last N days")
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--steps", help="ingest only: comma-separated steps")
-    p.add_argument("--strategy", help="backtest only: one strategy name (default: all)")
+    p.add_argument(
+        "--strategy", help="backtest: one strategy (default all); research: strategy to check"
+    )
     args = p.parse_args(argv)
     try:
         cfg = BrainConfig.from_env()
@@ -100,6 +120,34 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 print(f"{len(paths)} strategy notes written to the vault")
             activity.record(conn, "backtest", "evaluate", ", ".join(names))
+            return 0
+        if args.command == "research":
+            ticker = (args.text or args.ticker or "").strip().upper()
+            if not ticker:
+                print("error: give a ticker, e.g. 'research AAPL'", file=sys.stderr)
+                return 2
+            if args.strategy and args.strategy not in swing.STRATEGIES:
+                print(
+                    f"error: unknown strategy; choose from {list(swing.STRATEGIES)}",
+                    file=sys.stderr,
+                )
+                return 2
+            try:
+                broker = pipeline.broker_from_env()
+            except Exception:  # noqa: BLE001 - weekday fallback for the date
+                broker = None
+            day = research.last_close_day(broker)
+            out = research.research(conn, ticker, day, strategy=args.strategy)
+            print(f"{ticker} as of {day}: {out['conclusion'].replace('_', ' ').upper()}")
+            print("  " + " ".join(out["review"]["reasons"]))
+            for d in out["review"]["disagreements"]:
+                print(f"  disagreement: {d}")
+            for r in out["reports"]:
+                first = r["findings"][0] if r["findings"] else (r["warnings"] or [""])[0]
+                print(f"  {r['agent']:10} {r['stance']:12} {first[:110]}")
+            if cfg.vault_dir is not None:
+                print(f"note: {research.write_note(cfg.vault_dir, out)}")
+            activity.record(conn, "research", ticker, out["conclusion"])
             return 0
         if args.command == "search":
             now = db.utcnow()
