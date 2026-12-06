@@ -143,6 +143,8 @@ def update_fundamentals(
             data = json.loads(f.text(FACTS_URL.format(cik=cik), ttl=7 * 86400))
         except (FetchError, ValueError) as exc:
             errors.append(f"{t}: {exc}")
+            if "not responding" in str(exc):
+                break
             continue
         rows = parse_facts(data, t, now)
         before = conn.total_changes
@@ -215,6 +217,8 @@ def update_filings(
             sub = json.loads(f.text(SUBMISSIONS_URL.format(cik=cik), ttl=12 * 3600))
         except (FetchError, ValueError) as exc:
             errors.append(f"{t}: {exc}")
+            if "not responding" in str(exc):
+                break
             continue
         for fl in recent_filings(sub):
             if fl["filingDate"] < since:

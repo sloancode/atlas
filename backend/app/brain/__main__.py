@@ -63,7 +63,9 @@ def main(argv: list[str] | None = None) -> int:
                 broker = pipeline.broker_from_env()
             except Exception:  # noqa: BLE001 - steps that need Alpaca will say so
                 broker = None
-            report = pipeline.run(conn, broker, steps)
+            report = pipeline.run(
+                conn, broker, steps, progress=lambda m: print(m, file=sys.stderr, flush=True)
+            )
             print(json.dumps(report, indent=2, default=str))
             return 0
         if args.command == "backtest":

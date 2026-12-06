@@ -518,3 +518,19 @@ def test_rss_feed_that_rate_limits_is_left_alone_for_the_day(conn):
     assert out["rate_limited"] == ["google"]
     assert google.call_count == 3  # one symbol (first try + two retries), then stopped
     assert yahoo.call_count == 3 and out["new"] == 3
+
+
+@respx.mock
+def test_a_host_that_does_not_answer_is_skipped_quickly(conn):
+    route = respx.get(url__startswith=macro.FRED_CSV).mock(side_effect=httpx.ConnectTimeout("x"))
+    f = fetcher(conn, "fred")
+    out = macro.update(conn, f, tuple(macro.SERIES), now=NOW)
+    # 2 series x (1 try + 1 retry), then FRED is skipped for the rest of the run
+    assert route.call_count == 4
+    assert "not responding" in out["errors"][-1] and len(out["errors"]) == 3
+
+
+def test_pipeline_reports_progress_per_step(conn):
+    seen = []
+    pipeline.run(conn, None, ("prices",), now=NOW, progress=seen.append)
+    assert seen[0] == "prices: running..." and seen[1].startswith("prices: FAILED")

@@ -199,7 +199,7 @@ def ingest_rss(
                 items = parse_feed(fetcher.text(rss.feed_url(source, sym), ttl=3 * 3600))
             except FetchError as exc:
                 errors.append(f"{source} {sym}: {exc}")
-                if "HTTP 429" in str(exc):  # the feed wants us to slow down: leave it for today
+                if "HTTP 429" in str(exc) or "not responding" in str(exc):  # leave it for today
                     stopped.append(source)
                     break
                 continue
