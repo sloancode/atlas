@@ -28,7 +28,11 @@ def research(
     positions: dict[str, float] | None = None,
     now: datetime | None = None,
     drawdown_pct: float = 0.0,
+    replay: bool = False,
+    frames: dict | None = None,
 ) -> dict[str, Any]:
+    """`replay=True` re-runs a past day for evaluation: news only up to that day, the
+    validation agent left out (the backtests saw those dates), and nothing saved."""
     now = now or utcnow()
     ticker = ticker.upper()
     d = day.isoformat()
@@ -37,9 +41,21 @@ def research(
     tech = agents.technical_analyst(conn, ticker, d)
     price = tech.metrics.get("close")
     stock = agents.stock_analyst(conn, ticker, d, price)
-    cat = agents.catalyst_analyst(conn, ticker, d, until=now)
-    hist = agents.history_analyst(conn, ticker, d, tech.metrics.get("features") or {})
-    val = agents.validation_analyst(conn, strategy)
+    cat = agents.catalyst_analyst(conn, ticker, d, until=None if replay else now)
+    hist = agents.history_analyst(
+        conn, ticker, d, tech.metrics.get("features") or {}, frames=frames
+    )
+    if replay:
+        val = agents.Report(
+            "validation",
+            strategy or "none",
+            d,
+            "unavailable",
+            data_used=["backtests"],
+            warnings=["left out of replays: the backtests saw these dates"],
+        )
+    else:
+        val = agents.validation_analyst(conn, strategy)
     reports = [reg, tech, stock, cat, hist, val]
     proposal = None
     if price and tech.metrics.get("invalidation"):
@@ -88,6 +104,9 @@ def research(
             "reports": json.loads(json.dumps(out["reports"], default=str)),
         },
     )
+    if replay:
+        out["record_id"] = None
+        return out
     out["record_id"], _ = memory.add(conn, rec, now=now)
     return out
 

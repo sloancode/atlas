@@ -15,7 +15,17 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app.brain import activity, db, journal, notes, pipeline, reports, research, scanner
+from app.brain import (
+    activity,
+    db,
+    evaluate,
+    journal,
+    notes,
+    pipeline,
+    reports,
+    research,
+    scanner,
+)
 from app.brain.db import utcnow
 
 SCAN_RESEARCH = 5
@@ -89,6 +99,9 @@ def run_daily(
         rel = f"06-Performance/Monthly-Performance/{month} monthly review.md"
         if d.day <= 7 and not notes.resolve(vault, rel).exists():
             paths.append(reports.write(vault, *reports.monthly(conn, month, now), now))
+        paths.append(
+            evaluate.write(vault, *evaluate.readiness_note(evaluate.readiness(conn, now), now), now)
+        )
         paths.append(reports.write(vault, *reports.dashboard(conn, day, now), now))
         return paths
 

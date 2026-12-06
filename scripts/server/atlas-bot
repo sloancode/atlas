@@ -54,6 +54,8 @@ atlas-bot brain backtest   test the swing strategies on stored prices (writes st
 atlas-bot brain research NVDA   run every research agent on one stock (never trades)
 atlas-bot brain scan       find stocks matching the strategies today, research the top 5
 atlas-bot brain journal    score predictions that are due, update the simulated paper ledger
+atlas-bot brain replay     test the research on past days: was "rejected" right?
+atlas-bot brain readiness  what still has to happen before real paper orders
 atlas-bot daily on   run the research steps by themselves every weekday after the close
 atlas-bot daily      when it runs next, and what the last run printed (off / now also work)
 HELP

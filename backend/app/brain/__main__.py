@@ -11,6 +11,8 @@ research run every research agent on one ticker (research only, never trades)
 scan     find stocks matching the strategies' entry rules, research the top ones
 journal  score predictions that are due, update the simulated paper ledger, show accuracy
 daily    the whole after-close run: ingest, scan, research, journal, reports, backup
+replay   re-run the research on past days and check what happened next (evaluation)
+readiness  the gates a strategy must pass before real paper orders are even proposed
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from app.brain import (
     activity,
     automation,
     db,
+    evaluate,
     journal,
     notes,
     pipeline,
@@ -53,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
             "scan",
             "journal",
             "daily",
+            "replay",
+            "readiness",
         ],
     )
     p.add_argument(
@@ -64,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--limit", type=int, default=None, help="search: results (10); scan: stocks to research (5)"
     )
+    p.add_argument("--every", type=int, default=10, help="replay: every Nth trading day")
     p.add_argument("--steps", help="ingest only: comma-separated steps")
     p.add_argument(
         "--strategy", help="backtest: one strategy (default all); research: strategy to check"
@@ -223,6 +229,51 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(out, indent=2, default=str))
             return 0 if all(v == "ok" for v in out["steps"].values()) else 1
+        if args.command == "replay":
+            out = evaluate.replay(
+                conn,
+                days=args.days or 500,
+                every=max(1, args.every),
+                top=5 if args.limit is None else args.limit,
+                progress=lambda m: print(m, file=sys.stderr, flush=True),
+            )
+            if "error" in out:
+                print(f"error: {out['error']}", file=sys.stderr)
+                return 2
+            print(
+                f"replay {out['period'][0]} to {out['period'][1]}: {out['days_replayed']} days,"
+                f" {out['ideas']} ideas"
+            )
+            rows = [
+                *out["by_conclusion"].items(),
+                ("all scan matches", out["all_scan_matches"]),
+                ("SPY", out["spy"]),
+            ]
+            for k, v in rows:
+                if v.get("n"):
+                    print(
+                        f"  {k.replace('_', ' '):18} n={v['n']:<5} 20-day avg "
+                        f"{v['avg_return_pct']:+.2f}%  up {v['up_pct']}%"
+                    )
+            for line in out["reading"]:
+                print(f"  -> {line}")
+            if cfg.vault_dir is not None:
+                now = db.utcnow()
+                print(
+                    f"note: {evaluate.write(cfg.vault_dir, *evaluate.replay_note(out, now), now)}"
+                )
+            activity.record(conn, "evaluate", "replay", json.dumps(out["by_conclusion"]))
+            return 0
+        if args.command == "readiness":
+            out = evaluate.readiness(conn)
+            for r in out["gates"]:
+                print(f"  [{'x' if r['passed'] else ' '}] {r['gate']}: {r['value']}")
+            print(f"ready for paper orders: {'yes' if out['ready'] else 'no'}")
+            if cfg.vault_dir is not None:
+                now = db.utcnow()
+                rel = evaluate.write(cfg.vault_dir, *evaluate.readiness_note(out, now), now)
+                print(f"note: {rel}")
+            return 0
         if args.command == "journal":
             out = journal.review(conn)
             p, led, cal = out["predictions"], out["ledger"], out["calibration"]

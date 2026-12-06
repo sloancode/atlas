@@ -293,7 +293,8 @@ def context_for(
     """What an agent sees before a decision: the hits, how many independent stories they
     are, and plain warnings. An empty result says so instead of inventing history."""
     now = now or utcnow()
-    hits = search(conn, text, features, Filters(ticker=ticker), now, limit)
+    # never anything recorded after `now` (a replay of a past day must not see later records)
+    hits = search(conn, text, features, Filters(ticker=ticker, until=now), now, limit)
     if not hits:
         return {
             "found": 0,

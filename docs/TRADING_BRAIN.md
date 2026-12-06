@@ -26,7 +26,8 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 6. Research agents and independent risk layer | done |
 | 8. Opportunity scanner, trade journal, prediction tracking, simulated paper ledger | done |
 | 9. Daily, weekly, monthly reports, dashboard, daily timer | done |
-| 10-11. Evaluation and paper validation | planned |
+| 10. Replay evaluation | done |
+| 11. Paper-trading readiness gates | done (real paper orders not built: owner decision) |
 
 ## Operating modes (`ATLAS_BRAIN_MODE`)
 
@@ -83,6 +84,8 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain scan     # entry-rule matches today; researches the top 5 (--limit 5)
 .venv/bin/python -m app.brain journal  # score due predictions, run the simulated ledger, accuracy
 .venv/bin/python -m app.brain daily    # everything above in order, plus reports and a backup
+.venv/bin/python -m app.brain replay   # re-run research on past days, check the next 20 days
+.venv/bin/python -m app.brain readiness  # the gates before real paper orders are proposed
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -231,6 +234,25 @@ its facts (with numbers and dates), its interpretation, its warnings, and the da
   (`06-Performance/`: predictions by strategy, regime and verdict; calibration), and
   `09-Dashboards/Dashboard.md`. Patterns need 30+ scored predictions in a group before they
   mean anything, and any strategy or risk change still needs the owner's approval.
+
+## Replay evaluation and readiness (phases 10-11)
+
+`app/brain/evaluate.py`.
+
+- **Replay** (`replay --days 500 --every 10 --limit 5`): re-runs the scanner and the research
+  agents on every 10th trading day of the last 500 (ending 20 trading days ago), with only what
+  was stored by each day: prices up to it, SEC numbers filed by it, news published by it, and
+  memory recorded by it. Each researched idea is "bought" at the next open and held 20 trading
+  days; results are grouped by verdict and compared with all scan matches and SPY over the same
+  windows. Written to `07-Learning/Model-Evaluations/`, never into the journal, ledger or
+  memory. Limits it states: the validation agent is left out (the backtests saw those dates),
+  so nothing can be a strong candidate; news and SEC data only exist from when they were first
+  downloaded; today's universe (survivorship bias); overlapping windows.
+- **Readiness** (`readiness`, also refreshed by the daily run in
+  `06-Performance/Strategy-Attribution/Paper readiness.md`): a validated strategy, 30+ scored
+  live predictions, calibrated strong-candidate calls, 20+ simulated trades over ~3 months,
+  profitable after costs, drawdown under 10%, and the owner's approval. The last gate is never
+  automatic. Nothing places real paper orders today; live trading stays locked.
 
 ## Swing backtester and validation (phase 7)
 

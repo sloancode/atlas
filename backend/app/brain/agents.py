@@ -468,6 +468,15 @@ def _feature_frame(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def feature_frames(conn: sqlite3.Connection, symbols=None) -> dict[str, pd.DataFrame]:
+    out = {}
+    for s in symbols or universe.symbols():
+        df = market_data.bars(conn, s)
+        if len(df) >= 80:
+            out[s] = _feature_frame(df).dropna()
+    return out
+
+
 def history_analyst(
     conn: sqlite3.Connection,
     ticker: str,
@@ -475,7 +484,11 @@ def history_analyst(
     features: dict[str, float | None],
     k: int = 60,
     symbols: tuple[str, ...] | None = None,
+    frames: dict[str, pd.DataFrame] | None = None,
 ) -> Report:
+    """`frames`: precomputed `_feature_frame`s from the full stored history (a replay over
+    many days passes them once). Rows are still cut at `day` minus 35 days, so every forward
+    return used was known by `day`."""
     rep = Report("history", ticker, day, "neutral", data_used=["prices:universe_history", "memory"])
     feats = {f: features.get(f) for f in FEATURES}
     if any(v is None for v in feats.values()):
@@ -487,11 +500,18 @@ def history_analyst(
     )  # forward 20 trading days must be known by `day`
     rows = []
     for s in symbols or universe.symbols():
-        df = market_data.bars(conn, s, until=day)
-        if len(df) < 80:
-            continue
-        ff = _feature_frame(df).dropna()
-        rows.append(ff[ff.index <= cutoff])
+        if frames is not None:
+            if s not in frames:
+                continue
+            ff = frames[s]
+        else:
+            df = market_data.bars(conn, s, until=day)
+            if len(df) < 80:
+                continue
+            ff = _feature_frame(df).dropna()
+        cut = ff[ff.index <= cutoff]
+        if len(cut):
+            rows.append(cut)
     if not rows:
         rep.stance = "unavailable"
         rep.warnings.append("no price history stored")
