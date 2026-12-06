@@ -174,3 +174,48 @@ def test_fast_rows_read_like_pandas_rows():
     assert fp.row("AAA", pd.Timestamp("2025-01-01")) is None
     with pytest.raises(AttributeError):
         r.nope  # noqa: B018
+
+
+@respx.mock
+def test_join_dates_are_saved_and_old_files_refreshed(conn):
+    text = csv_text().replace(
+        "NVDA,Nvidia,Information Technology,Semiconductors,x,2001-01-01",
+        "NVDA,Nvidia,Information Technology,Semiconductors,x,2001-11-30",
+    )
+    route = respx.get(universe.SP500_URL).mock(return_value=httpx.Response(200, text=text))
+    # a file saved by the previous version (no join dates) is refreshed even if recent
+    path = universe.sp500_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"downloaded_at": NOW.isoformat(), "members": {"AAA": "X"}}))
+    universe.refresh_sp500(fetcher(conn), NOW)
+    assert route.call_count == 1
+    assert universe.joined()["NVDA"] == "2001-11-30" and "BAD SYM!" not in universe.joined()
+
+
+def test_backtest_does_not_buy_before_a_stock_joined_the_index(monkeypatch):
+    import pandas as pd
+
+    from app.brain import swing
+
+    days = pd.bdate_range("2025-01-01", periods=120)
+    df = pd.DataFrame(
+        {"open": 10.0, "high": 10.5, "low": 9.5, "close": 10.0, "volume": 1e6}, index=days
+    )
+    join = days[80]
+    monkeypatch.setattr(universe, "joined", lambda: {"AAA": str(join.date())})
+    panel = swing.prepare({"SPY": df, "AAA": df.copy()})
+
+    def entry(r, ctx, p):
+        return 1.0 if r.name_sym == "AAA" else None
+
+    strat = swing.Strategy("t", "1", "T", "", "", "", entry, swing._no_exit, max_hold=500)
+    res = swing.simulate(panel, strat, str(days[40].date()), str(days[-1].date()))
+    assert res.trades == [] or res.trades[0]["entry_day"] > str(join.date())
+    assert max(res.exposure[:40]) == 0 and res.exposure[45] > 0  # sim starts at day 40
+
+
+def test_long_sec_steps_report_progress(conn, monkeypatch):
+    monkeypatch.setattr(sec, "ticker_map", lambda f: {})
+    seen = []
+    sec.update_filings(conn, None, [f"T{i}" for i in range(120)], now=NOW, progress=seen.append)
+    assert seen == ["  50/120 companies", "  100/120 companies"]

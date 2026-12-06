@@ -10,6 +10,8 @@ How the simulator avoids fooling itself:
 
 Prices are split- and dividend-adjusted (Alpaca adjustment=all), so returns roughly include
 dividends. The universe is today's large liquid names: survivorship bias, stated in results.
+Stocks are only bought (and ranked) from the day they joined the S&P 500, which removes the
+worst of that bias; companies later dropped from the index are still missing.
 """
 
 from __future__ import annotations
@@ -411,6 +413,12 @@ class FastPanel:
             self.pos[sym] = {ts: i for i, ts in enumerate(d.index)}
             self.cols[sym] = {c: d[c].to_numpy() for c in d.columns if c != "name_sym"}
         self.ranks: dict[pd.Timestamp, dict[str, float]] = {}
+        # point-in-time index membership: no buying (or ranking) a stock before it joined
+        self.joined = {s: pd.Timestamp(d) for s, d in universe.joined().items() if s in panel}
+
+    def member(self, sym: str, day: pd.Timestamp) -> bool:
+        j = self.joined.get(sym)
+        return j is None or day >= j
 
     def row(self, sym: str, day: pd.Timestamp) -> FastRow | None:
         i = self.pos[sym].get(day)
@@ -442,7 +450,7 @@ def _context(
     if day not in fp.ranks:
         r126 = {}
         for s in panel:
-            if universe.is_etf(s):
+            if universe.is_etf(s) or not fp.member(s, day):
                 continue
             v = fp.value(s, day, "ret126")
             if v is not None and _ok(v):
@@ -599,6 +607,8 @@ def simulate(
         cands = []
         for sym, r in rows.items():
             if sym in positions or sym == bench_symbol and strat.name != "sector_rotation":
+                continue
+            if not fp.member(sym, day):
                 continue
             if not _ok(r.atr14) or r.close < cfg.min_price:
                 continue

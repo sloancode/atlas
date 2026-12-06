@@ -152,9 +152,18 @@ def run(
     step("news", news)
     step("rss", rss_step)
     step("macro", macro_step)
-    step("filings", lambda: sec.update_filings(conn, sec_fetcher(), stocks, now=now))
-    step("facts", lambda: sec.update_fundamentals(conn, sec_fetcher(), stocks, now=now))
-    step("earnings_history", lambda: sec.backfill_earnings(conn, sec_fetcher(), stocks, now=now))
+    step(
+        "filings",
+        lambda: sec.update_filings(conn, sec_fetcher(), stocks, now=now, progress=progress),
+    )
+    step(
+        "facts",
+        lambda: sec.update_fundamentals(conn, sec_fetcher(), stocks, now=now, progress=progress),
+    )
+    step(
+        "earnings_history",
+        lambda: sec.backfill_earnings(conn, sec_fetcher(), stocks, now=now, progress=progress),
+    )
     for f in fetchers.values():
         f.close()
     return report
