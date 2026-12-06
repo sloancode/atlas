@@ -192,12 +192,16 @@ def ingest_rss(
     register_sources(conn)
     new = dup = 0
     errors: list[str] = []
+    stopped: list[str] = []
     for source, fetcher in fetchers.items():
         for sym in symbols:
             try:
                 items = parse_feed(fetcher.text(rss.feed_url(source, sym), ttl=3 * 3600))
             except FetchError as exc:
                 errors.append(f"{source} {sym}: {exc}")
+                if "HTTP 429" in str(exc) or "not responding" in str(exc):  # leave it for today
+                    stopped.append(source)
+                    break
                 continue
             for it in items:
                 if it["published"] < since:
@@ -213,7 +217,10 @@ def ingest_rss(
                     now,
                 )
                 new, dup = new + n, dup + d
-    return {"new": new, "duplicates": dup, "errors": errors[:20], "error_count": len(errors)}
+    out = {"new": new, "duplicates": dup, "errors": errors[:20], "error_count": len(errors)}
+    if stopped:
+        out["rate_limited"] = stopped
+    return out
 
 
 def default_since(conn: sqlite3.Connection, now: datetime, max_days: int = 3) -> datetime:

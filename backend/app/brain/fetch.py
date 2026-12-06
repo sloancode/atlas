@@ -45,6 +45,8 @@ class Fetcher:
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = utcnow,
         waits: tuple[float, ...] = RETRY_WAITS,
+        timeout: float = 15.0,
+        max_failures: int = 2,
     ):
         self.conn = conn
         self.provider = provider
@@ -52,9 +54,11 @@ class Fetcher:
         self.max_bytes = max_bytes
         self._sleep, self._clock, self._now, self._waits = sleep, clock, now, waits
         self._last = -1e9
+        self.max_failures = max_failures
+        self.failures = 0  # calls in a row that failed after their retries
         self._http = httpx.Client(
             headers={"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"},
-            timeout=30.0,
+            timeout=timeout,
             follow_redirects=True,
             transport=transport,
         )
@@ -85,19 +89,36 @@ class Fetcher:
         self._last = self._clock()
 
     def text(self, url: str, params: dict | None = None, ttl: float = 3600.0) -> str:
-        """GET a URL as text (cached for `ttl` seconds; ttl 0 = always download)."""
+        """GET a URL as text (cached for `ttl` seconds; ttl 0 = always download).
+
+        After `max_failures` calls in a row fail (network errors, timeouts, 429/5xx after
+        their retries), the provider is skipped for the rest of the run instead of waiting on
+        it again and again."""
+        try:
+            out = self._text(url, params, ttl)
+        except FetchError:
+            self.failures += 1
+            raise
+        self.failures = 0
+        return out
+
+    def _text(self, url: str, params: dict | None, ttl: float) -> str:
         full = f"{url}?{urlencode(params)}" if params else url
         key = f"{self.provider}:{full}"
         if ttl > 0 and (hit := self._cached(key, ttl)) is not None:
             return hit
         endpoint = urlsplit(url).path or "/"
+        if self.failures >= self.max_failures:
+            raise FetchError(f"{self.provider}: not responding, skipped for the rest of this run")
+        net_tries = 0
         for wait in (*self._waits, None):
             self._pace()
             try:
                 resp = self._http.get(url, params=params)
             except httpx.HTTPError as exc:
                 activity.usage(self.conn, self.provider, endpoint, ok=False)
-                if wait is None:
+                net_tries += 1
+                if wait is None or net_tries >= 2:  # a host that doesn't answer: one retry only
                     raise FetchError(
                         f"{self.provider}: network error {type(exc).__name__}"
                     ) from None

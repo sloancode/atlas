@@ -65,6 +65,8 @@ def update(
             values = parse_csv(fetcher.text(FRED_CSV, {"id": s}, ttl=6 * 3600), s)
         except FetchError as exc:
             errors.append(str(exc))
+            if "not responding" in str(exc):
+                break
             continue
         with conn:
             conn.executemany(

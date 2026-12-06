@@ -47,3 +47,5 @@ ignore = ["S101", "B008", "UP046"]  # FastAPI Depends pattern; pydantic Generic 
 "app/services/market/research.py" = ["E501"]
 # Markdown note text (tables can't be wrapped).
 "app/brain/system_docs.py" = ["E501"]
+"app/brain/swing.py" = ["E501"]
+"app/brain/notes.py" = ["E501"]

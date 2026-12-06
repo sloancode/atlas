@@ -438,3 +438,160 @@ def init_vault(root: Path, when: datetime) -> dict[str, int]:
     if first:
         changelog(root, "Trading Brain notes created (phase 3).", when)
     return made
+
+
+# ---------- strategy and backtest notes ----------
+
+
+def _fmt(v: Any) -> str:
+    if v is None:
+        return "n/a"
+    if isinstance(v, float):
+        return f"{v:,.2f}"
+    return str(v)
+
+
+METRIC_ROWS = (
+    ("total_return_pct", "Total return %"),
+    ("annual_return_pct", "Annual return %"),
+    ("max_drawdown_pct", "Max drawdown %"),
+    ("sharpe", "Sharpe"),
+    ("sortino", "Sortino"),
+    ("profit_factor", "Profit factor"),
+    ("win_rate_pct", "Win rate %"),
+    ("avg_win", "Avg win $"),
+    ("avg_loss", "Avg loss $"),
+    ("expectancy", "Expectancy $/trade"),
+    ("trades", "Trades"),
+    ("avg_hold_days", "Avg hold (days)"),
+    ("turnover_x", "Turnover (x/yr)"),
+    ("exposure_pct", "Exposure %"),
+    ("costs", "Costs $"),
+)
+
+
+def strategy_note(
+    desc: Mapping[str, Any], rules: Mapping[str, str], result: Mapping[str, Any], when: datetime
+) -> tuple[dict[str, Any], str]:
+    """A generated strategy page built from one evaluate() result (numbers from the database
+    run, never typed in)."""
+    splits = result.get("splits") or {}
+    wf = result.get("walk_forward") or {}
+    cols = [
+        ("train", splits.get("train")),
+        ("validation", splits.get("validation")),
+        ("test", splits.get("test")),
+        ("walk-forward", wf),
+    ]
+    head = "| Metric | " + " | ".join(c for c, _ in cols) + " |"
+    lines = [head, "|---|" + "---|" * len(cols)]
+    for key, label in METRIC_ROWS:
+        lines.append(f"| {label} | " + " | ".join(_fmt((m or {}).get(key)) for _, m in cols) + " |")
+    bench = [(c, (m or {}).get("benchmark") or {}) for c, m in cols]
+    lines.append(
+        "| SPY buy-and-hold return % | "
+        + " | ".join(_fmt(b.get("total_return_pct")) for _, b in bench)
+        + " |"
+    )
+    lines.append(
+        "| SPY buy-and-hold Sharpe | " + " | ".join(_fmt(b.get("sharpe")) for _, b in bench) + " |"
+    )
+    periods = " · ".join(
+        f"{c}: {m['period'][0]} to {m['period'][1]}" for c, m in cols[:3] if m and m.get("period")
+    )
+    regime = (splits.get("test") or {}).get("by_regime") or {}
+    reg_lines = [
+        f"| {k} | {v['days']} | {v['annualized_pct']} |" for k, v in sorted(regime.items())
+    ]
+    body = [
+        f"# {desc['name']} (v{desc['version']})",
+        "",
+        f"*Generated {when:%Y-%m-%d %H:%M} UTC from the backtest database; edits here are lost.*",
+        "",
+        f"**Verdict:** {result.get('verdict', 'n/a')}"
+        + ("" if not result.get("reasons") else " because " + "; ".join(result["reasons"])),
+        "",
+        'Passing would only mean "worth paper-testing". It never changes live trading.',
+        "",
+        "## Hypothesis",
+        desc["hypothesis"],
+        "",
+        f"- **May work when:** {desc['works_when']}",
+        f"- **May fail when:** {desc['fails_when']}",
+        f"- **Entry:** {rules.get('entry', 'n/a')} (filled at the next day's open)",
+        f"- **Exit:** {rules.get('exit', 'n/a')}",
+        "- **Sizing:** 1% of equity at risk to the stop, at most 15% per position and 8 positions",
+        f"- **Parameters:** `{json.dumps(desc.get('params', {}), sort_keys=True)}`",
+        "- **Data needed:** daily bars"
+        + (f", {', '.join(desc['needs'])}" if desc.get("needs") else ""),
+        "",
+        "## Results",
+        periods,
+        "",
+        *lines,
+        "",
+        f"Walk-forward: {wf.get('windows', 0)} windows, {wf.get('combos_tried', 0)} parameter runs tried "
+        "(more tries = more chance of a lucky result).",
+    ]
+    if reg_lines:
+        body += [
+            "",
+            "## Test period by market regime (SPY trend / volatility)",
+            "",
+            "| Regime | Days | Annualized % |",
+            "|---|---|---|",
+            *reg_lines,
+        ]
+    body += ["", "## Known weaknesses", *(f"- {c}" for c in result.get("caveats") or [])]
+    props = {
+        "kind": "strategy",
+        "strategy": desc["name"],
+        "version": desc["version"],
+        "verdict": result.get("verdict"),
+        "validated_on": when.date().isoformat(),
+        "test_sharpe": (splits.get("test") or {}).get("sharpe"),
+        "test_trades": (splits.get("test") or {}).get("trades"),
+    }
+    return props, "\n".join(body)
+
+
+def write_strategy_notes(
+    root: Path,
+    results: list[Mapping[str, Any]],
+    strategies: Mapping,
+    rules: Mapping,
+    when: datetime,
+) -> list[str]:
+    paths, rows = [], []
+    for res in results:
+        if res.get("error"):
+            rows.append(f"| {res['strategy']} | n/a | n/a | n/a | {res['error']} |")
+            continue
+        desc = strategies[res["strategy"]].describe()
+        props, body = strategy_note(desc, rules.get(res["strategy"], {}), res, when)
+        rel = f"04-Strategies/{desc['family']}/{safe_name(desc['name'])}.md"
+        write(root, rel, props, body)
+        paths.append(rel)
+        t = (res.get("splits") or {}).get("test") or {}
+        rows.append(
+            f"| {wikilink(desc['name'])} | {_fmt(t.get('total_return_pct'))} | {_fmt(t.get('sharpe'))} "
+            f"| {_fmt(t.get('trades'))} | {res.get('verdict')} |"
+        )
+    summary = [
+        "# Strategy performance",
+        "",
+        f"*Generated {when:%Y-%m-%d %H:%M} UTC from the backtest database (test period = last 20% of "
+        "the data, never used for tuning).*",
+        "",
+        "| Strategy | Test return % | Test Sharpe | Test trades | Verdict |",
+        "|---|---|---|---|---|",
+        *rows,
+    ]
+    write(
+        root,
+        "04-Strategies/Strategy-Performance/Strategy performance.md",
+        {"kind": "dashboard"},
+        "\n".join(summary),
+    )
+    paths.append("04-Strategies/Strategy-Performance/Strategy performance.md")
+    return paths

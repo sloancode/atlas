@@ -143,8 +143,11 @@ def test_update_is_incremental_and_one_failed_chunk_does_not_stop_others(conn):
     assert out["stored"] == 3 and out["errors"] == []
     assert b.calls[0]["adjustment"] == "all" and b.calls[0]["start"] == "2026-11-07"
     b.calls.clear()
-    market_data.update(conn, b, ["SPY", "QQQ"], NOW)
+    market_data.update(conn, b, ["SPY", "QQQ"], NOW, history_days=30)
     assert b.calls[0]["start"] == "2026-11-27"  # last stored day minus 5
+    b.calls.clear()
+    market_data.update(conn, b, ["SPY"], NOW, history_days=365)
+    assert b.calls[0]["start"] == "2025-12-07"  # stored history too short: backfill
     out = market_data.update(conn, FakeBroker(fail={"bars"}), ["SPY"], NOW)
     assert out["stored"] == 0 and "429" in out["errors"][0]
 
@@ -499,3 +502,35 @@ def test_universe_has_sectors_and_extras(monkeypatch):
     assert syms[0] == "SPY" and syms[-2:] == ("ABC", "XYZ") and len(syms) == len(set(syms))
     assert universe.sector_of("NVDA") == "Semiconductors" and universe.sector_of("ABC") == "Unknown"
     assert universe.is_etf("XLK") and not universe.is_etf("AAPL")
+
+
+@respx.mock
+def test_rss_feed_that_rate_limits_is_left_alone_for_the_day(conn):
+    google = respx.get(url__startswith="https://news.google.com/").respond(429)
+    yahoo = respx.get(url__startswith="https://feeds.finance.yahoo.com/").respond(text=RSS)
+    out = news_ingest.ingest_rss(
+        conn,
+        {"google": fetcher(conn, "google_rss"), "yahoo": fetcher(conn, "yahoo_rss")},
+        ["AAPL", "MSFT", "NVDA"],
+        NOW - timedelta(days=1),
+        NOW,
+    )
+    assert out["rate_limited"] == ["google"]
+    assert google.call_count == 3  # one symbol (first try + two retries), then stopped
+    assert yahoo.call_count == 3 and out["new"] == 3
+
+
+@respx.mock
+def test_a_host_that_does_not_answer_is_skipped_quickly(conn):
+    route = respx.get(url__startswith=macro.FRED_CSV).mock(side_effect=httpx.ConnectTimeout("x"))
+    f = fetcher(conn, "fred")
+    out = macro.update(conn, f, tuple(macro.SERIES), now=NOW)
+    # 2 series x (1 try + 1 retry), then FRED is skipped for the rest of the run
+    assert route.call_count == 4
+    assert "not responding" in out["errors"][-1] and len(out["errors"]) == 3
+
+
+def test_pipeline_reports_progress_per_step(conn):
+    seen = []
+    pipeline.run(conn, None, ("prices",), now=NOW, progress=seen.append)
+    assert seen[0] == "prices: running..." and seen[1].startswith("prices: FAILED")

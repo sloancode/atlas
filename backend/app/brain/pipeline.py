@@ -24,6 +24,20 @@ from app.brain.fetch import Fetcher
 STEPS = ("prices", "news", "rss", "macro", "filings", "facts")
 
 
+def _short(out: dict[str, Any]) -> str:
+    if "failed" in out:
+        return f"FAILED {out['failed'][:200]}"
+    if "unavailable" in out:
+        return f"unavailable ({out['unavailable'][:160]})"
+    parts = [
+        f"{k} {v}" for k, v in out.items() if isinstance(v, int | float) and not isinstance(v, bool)
+    ]
+    errs = out.get("errors") or []
+    if errs:
+        parts.append(f"{out.get('error_count', len(errs))} errors, first: {errs[0][:120]}")
+    return ", ".join(parts) or "done"
+
+
 def broker_from_env():
     from app.services.trading.engine import PaperBroker
 
@@ -39,7 +53,9 @@ def run(
     steps: tuple[str, ...] = STEPS,
     now: datetime | None = None,
     fetchers: dict[str, Fetcher] | None = None,
+    progress=None,
 ) -> dict[str, Any]:
+    """progress: optional callable(str), told when each step starts and ends."""
     now = now or utcnow()
     fetchers = dict(fetchers or {})
     syms = universe.symbols()
@@ -49,6 +65,8 @@ def run(
     def step(name: str, fn) -> None:
         if name not in steps:
             return
+        if progress:
+            progress(f"{name}: running...")
         try:
             out = fn()
         except sec.SecUnavailable as exc:
@@ -56,6 +74,8 @@ def run(
         except Exception as exc:  # noqa: BLE001 - isolate every step
             out = {"failed": f"{type(exc).__name__}: {exc}"}
         report["steps"][name] = out
+        if progress:
+            progress(f"{name}: {_short(out)}")
         bad = out.get("failed") or out.get("errors") or out.get("unavailable")
         activity.record(
             conn, "ingest", name, str(out)[:1500], level="warning" if bad else "info", now=now

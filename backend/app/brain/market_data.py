@@ -28,7 +28,7 @@ from app.core.config import ALPACA_PAPER_BASE_URL
 
 ET = ZoneInfo("America/New_York")
 CHUNK = 50
-DEFAULT_HISTORY_DAYS = 800  # ~3 years of calendar days on the first download
+DEFAULT_HISTORY_DAYS = 3650  # ~10 years: enough for 200-day warm-up, splits and walk-forward
 
 
 def _day(t: str) -> str:
@@ -95,6 +95,15 @@ def last_days(conn: sqlite3.Connection, symbols: Iterable[str]) -> dict[str, str
     return out
 
 
+def first_days(conn: sqlite3.Connection, symbols: Iterable[str]) -> dict[str, str | None]:
+    return {
+        s.upper(): conn.execute(
+            "SELECT MIN(day) FROM daily_bars WHERE symbol = ?", (s.upper(),)
+        ).fetchone()[0]
+        for s in symbols
+    }
+
+
 def update(
     conn: sqlite3.Connection,
     broker,
@@ -108,13 +117,19 @@ def update(
     now = now or utcnow()
     syms = [s.upper() for s in symbols]
     last = last_days(conn, syms)
+    first = first_days(conn, syms)
+    want = now.astimezone(ET).date() - timedelta(days=history_days)
     groups: dict[str, list[str]] = {}
     for s in syms:
-        start = (
-            date.fromisoformat(last[s]) - timedelta(days=5)
-            if last[s]
-            else now.astimezone(ET).date() - timedelta(days=history_days)
-        )
+        tried = conn.execute(
+            "SELECT value FROM cache WHERE key = ?", (f"bars_from:{s}",)
+        ).fetchone()
+        covered = first[s] and date.fromisoformat(first[s]) <= want + timedelta(days=7)
+        asked = tried and date.fromisoformat(tried[0]) <= want + timedelta(days=7)
+        if last[s] and (covered or asked):  # asked before: the provider has nothing older
+            start = date.fromisoformat(last[s]) - timedelta(days=5)
+        else:  # nothing stored, or history shorter than wanted: (re)load the whole span
+            start = want
         groups.setdefault(start.isoformat(), []).append(s)
     stored, problems, calls, errors = 0, [], 0, []
     for start, group in sorted(groups.items()):
@@ -137,6 +152,12 @@ def update(
                 errors.append(f"{chunk[0]}..{chunk[-1]}: {exc}")
                 continue
             n, p = store(conn, bars, feed, now)
+            if start == want.isoformat():
+                with conn:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO cache (key, fetched_at, value) VALUES (?, ?, ?)",
+                        [(f"bars_from:{s}", iso(now), start) for s in chunk],
+                    )
             stored += n
             problems += p
     return {"stored": stored, "calls": calls, "problems": problems, "errors": errors}
