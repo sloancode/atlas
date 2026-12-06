@@ -153,3 +153,54 @@ def test_cli_fills_allocation_and_halves_unproven_strategies():
         paper=True,
     )
     assert st.allocation["rl"]["status"] == "learning" and st.size_mult["nl"] == 0.5
+
+
+def test_only_switched_on_strategies_share_the_budget():
+    from dataclasses import replace
+
+    from app.services.trading.config import LIVE
+
+    a = strategies.allocate(trades("nl", [-1] * 6), LIVE, NOW)
+    assert a["nl"].cap_pct == LIVE.max_gross_pct * LIVE.alloc_max_cap_share  # 90% of equity
+    assert all(a[k].cap_pct == 0.0 for k in strategies.STOCK_KINDS if k != "nl")
+    old = strategies.allocate(trades("nl", [-1] * 6), replace(LIVE, budget_live_only=False), NOW)
+    assert old["nl"].cap_pct < a["nl"].cap_pct  # the 2026-12-03 bug: 1-share buys
+
+
+def test_cli_uses_the_given_rules_for_budgets():
+    st, _ = cli.state_from_responses(
+        account={"account_number": "PA1", "equity": "100000", "cash": "1"},
+        positions=[],
+        open_orders=[],
+        closed_orders=[],
+        history=None,
+        now=NOW,
+        paper=True,
+    )
+    assert st.allocation["ms"]["cap_pct"] == 0.0 and st.allocation["nl"]["cap_pct"] > 0
+    st, _ = cli.state_from_responses(
+        account={"account_number": "PA1", "equity": "100000", "cash": "1"},
+        positions=[],
+        open_orders=[],
+        closed_orders=[],
+        history=None,
+        now=NOW,
+        paper=True,
+        cfg=DEFAULT,
+    )
+    assert st.allocation["ms"]["cap_pct"] > 0
+
+
+def test_leftover_from_a_switched_off_strategy_is_closed():
+    from app.services.trading.config import LIVE
+
+    short = Position("OLD", 100, 50.0, 50.0, side="short")
+    opened = ClosedOrder("OLD", "sell", NOW - timedelta(hours=20), "atlasn-entry-ns-OLD-x")
+    keep = Position("NEW", 10, 50.0, 50.0)
+    opened2 = ClosedOrder("NEW", "buy", NOW - timedelta(hours=20), "atlasn-entry-nl-NEW-x")
+    st = base_state(positions=[short, keep], closed_orders=[opened, opened2])
+    acts = make_plan(st, LIVE).actions
+    assert any(a.action == "cover" and a.symbol == "OLD" for a in acts)
+    assert not any(a.action in ("sell", "cover") and a.symbol == "NEW" for a in acts)
+    # older rules (every strategy on) leave it alone
+    assert not any(a.action == "cover" for a in make_plan(st, DEFAULT).actions)

@@ -427,6 +427,17 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             if c.symbol not in entered or c.filled_at > entered[c.symbol]:
                 entered[c.symbol] = c.filled_at
 
+    # Strategy that opened each position: its latest entry order (client_order_id tag)
+    opened_by: dict[str, tuple[datetime, str]] = {}
+    for c in st.closed_orders:
+        k = _kind_of(c.client_order_id, cfg.order_prefix) if is_entry(c.client_order_id) else None
+        if (
+            k
+            and c.filled_at
+            and (c.symbol not in opened_by or c.filled_at > opened_by[c.symbol][0])
+        ):
+            opened_by[c.symbol] = (c.filled_at, k)
+
     # 1) Manage open positions
     exiting: set[str] = set()
     for sym, p in held.items():
@@ -435,6 +446,16 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         long = p.side == "long"
         if int(abs(p.qty)) < 1:
             plan.skipped.append({"symbol": sym, "reason": "fractional position; left alone"})
+            continue
+        by = opened_by.get(sym, (None, None))[1]
+        if (
+            cfg.close_switched_off
+            and cfg.entry_kinds is not None
+            and by
+            and by not in cfg.entry_kinds
+        ):
+            close(p, f"opened by {KINDS.get(by, by)}, a strategy that is switched off now")
+            exiting.add(sym)
             continue
         n = st.news.get(sym)
         if n and (
