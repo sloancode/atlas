@@ -143,8 +143,11 @@ def test_update_is_incremental_and_one_failed_chunk_does_not_stop_others(conn):
     assert out["stored"] == 3 and out["errors"] == []
     assert b.calls[0]["adjustment"] == "all" and b.calls[0]["start"] == "2026-11-07"
     b.calls.clear()
-    market_data.update(conn, b, ["SPY", "QQQ"], NOW)
+    market_data.update(conn, b, ["SPY", "QQQ"], NOW, history_days=30)
     assert b.calls[0]["start"] == "2026-11-27"  # last stored day minus 5
+    b.calls.clear()
+    market_data.update(conn, b, ["SPY"], NOW, history_days=365)
+    assert b.calls[0]["start"] == "2025-12-07"  # stored history too short: backfill
     out = market_data.update(conn, FakeBroker(fail={"bars"}), ["SPY"], NOW)
     assert out["stored"] == 0 and "429" in out["errors"][0]
 

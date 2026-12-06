@@ -125,7 +125,7 @@ written to the activity log and the report, and the other steps still run.
 
 | Step | Source | Stored as |
 |---|---|---|
-| prices | Alpaca daily bars (split and dividend adjusted, IEX feed), incremental, 50 symbols per call | `daily_bars`, plus a freshness check against Alpaca's market calendar |
+| prices | Alpaca daily bars (split and dividend adjusted, IEX feed), about 10 years on the first run (and once more if the stored history is shorter), then incremental, 50 symbols per call | `daily_bars`, plus a freshness check against Alpaca's market calendar |
 | news | Alpaca news since the last run (at most 3 days back); articles naming more than 3 stocks are skipped | memory records, evidence `reported`, event type guessed from keywords |
 | rss | Yahoo and Google headlines for the universe's stocks, 1 request a second | memory records; a headline already stored from another outlet becomes extra coverage |
 | macro | FRED public CSVs: 10y and 2y yields, curve, fed funds, CPI, unemployment, payrolls, dollar, high-yield spread, VIX, oil | `macro_series` |
