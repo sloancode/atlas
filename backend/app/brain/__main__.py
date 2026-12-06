@@ -27,6 +27,7 @@ from app.brain import (
     adversary,
     automation,
     db,
+    embeddings,
     evaluate,
     journal,
     llm,
@@ -66,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             "truth",
             "claude",
             "promote",
+            "memory",
         ],
     )
     p.add_argument(
@@ -435,7 +437,42 @@ def main(argv: list[str] | None = None) -> int:
                 print("Nothing found in memory.")
             for h in hits:
                 print(h.summary())
-            print(f"(semantic search: unavailable, {retrieval.SEMANTIC['reason']})")
+            sem = retrieval.semantic_status()
+            state = f"on, {sem['model']}" if sem["available"] else f"off, {sem['reason']}"
+            print(f"(meaning-based search: {state})")
+            return 0
+        if args.command == "memory":
+            arg = (args.text or "").strip()
+            if arg.lower() == "index":
+                out = embeddings.index(
+                    conn, args.limit, progress=lambda m: print(m, file=sys.stderr, flush=True)
+                )
+                print(json.dumps(out, indent=2))
+                return 0
+            if not arg:
+                print("error: 'memory index' or 'memory TICKER'", file=sys.stderr)
+                return 2
+            ctx = retrieval.context_for(conn, ticker=arg.upper(), strategy=args.strategy)
+            print(
+                f"{arg.upper()}: {ctx['found']} records retrieved; meaning-based search "
+                f"{'on' if ctx['semantic']['available'] else 'off'}"
+            )
+            for name, hits in ctx["sections"].items():
+                print(f"[{name}] {len(hits)}")
+                for h in hits[:5]:
+                    print(
+                        f"  {h['score']:.2f} {h['title'][:80]} ({h['age']}): {'; '.join(h['why'])}"
+                    )
+            p_ = ctx["past_predictions"]
+            if p_["n"]:
+                print(f"[past predictions] {p_['direction_right']} of {p_['n']} right")
+            for m in ctx["past_mistakes"]:
+                print(
+                    f"[past mistake] {m['ticker']} {m['reference_day']} {m['strategy']}: "
+                    f"{m['trade_return_pct']:+.2f}% ({'; '.join(m['why'])})"
+                )
+            for w in ctx.get("warnings", []):
+                print(f"warning: {w}")
             return 0
         if args.command == "notes":
             if cfg.vault_dir is None:

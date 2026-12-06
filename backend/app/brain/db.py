@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -446,6 +446,18 @@ CREATE TABLE IF NOT EXISTS strategy_stages (
 CREATE INDEX IF NOT EXISTS strategy_stages_s ON strategy_stages(strategy, id);
 """
 
+SCHEMA_V8 = """
+-- Meaning vectors for memory records (a derived index, rebuilt at will; not history).
+CREATE TABLE IF NOT EXISTS record_embeddings (
+    record_id TEXT NOT NULL REFERENCES records(id),
+    model TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (record_id, model)
+);
+"""
+
 MIGRATIONS = {
     1: SCHEMA,
     2: SCHEMA_V2,
@@ -454,6 +466,7 @@ MIGRATIONS = {
     5: SCHEMA_V5,
     6: SCHEMA_V6,
     7: SCHEMA_V7,
+    8: SCHEMA_V8,
 }
 
 

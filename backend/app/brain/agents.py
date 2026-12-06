@@ -517,6 +517,8 @@ def history_analyst(
     k: int = 60,
     symbols: tuple[str, ...] | None = None,
     frames: dict[str, pd.DataFrame] | None = None,
+    regime: str | None = None,
+    strategy: str | None = None,
 ) -> Report:
     """`frames`: precomputed `_feature_frame`s from the full stored history (a replay over
     many days passes them once). Rows are still cut at `day` minus 35 days, so every forward
@@ -605,10 +607,42 @@ def history_analyst(
         ticker=ticker,
         features={k2: v for k2, v in feats.items() if v is not None},
         now=datetime.fromisoformat(day + "T23:00:00+00:00"),
+        regime=regime,
+        strategy=strategy,
     )
-    rep.metrics["memory"] = {"found": mem["found"], "observations": mem.get("observations", 0)}
+    rep.metrics["memory"] = {
+        "found": mem["found"],
+        "observations": mem.get("observations", 0),
+        "current": mem.get("current", 0),
+        "historical": mem.get("historical", 0),
+        "sections": {k: len(v) for k, v in mem["sections"].items()},
+        "semantic": mem["semantic"].get("available", False),
+        "retrieved": [h for v in mem["sections"].values() for h in v][:10],
+    }
     if mem["found"]:
-        rep.findings.append(f"Memory: {mem['found']} related records for {ticker}")
+        rep.findings.append(
+            f"Memory: {mem['found']} related records ({mem.get('current', 0)} current, "
+            f"{mem.get('historical', 0)} historical)"
+        )
+        top = sorted((h for v in mem["sections"].values() for h in v), key=lambda h: -h["score"])[
+            :3
+        ]
+        for h in top:
+            rep.findings.append(f"Memory: {h['title'][:90]} ({'; '.join(h['why'][:3])})")
+    p = mem["past_predictions"]
+    if p.get("n"):
+        rep.findings.append(
+            f"Past 20-day forecasts on {ticker}: {p['direction_right']} of {p['n']} right"
+        )
+    for m in mem["past_mistakes"][:3]:
+        rep.findings.append(
+            f"Past mistake: {m['ticker']} {m['reference_day']} ({m['strategy']}) "
+            f"{m['trade_return_pct']:+.2f}% as a trade ({'; '.join(m['why'])})"
+        )
+    if not mem["semantic"].get("available"):
+        rep.warnings.append(
+            f"Memory search without meaning-based matching ({mem['semantic'].get('reason')})"
+        )
     return rep
 
 

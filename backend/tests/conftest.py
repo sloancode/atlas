@@ -85,3 +85,10 @@ def _no_live_news_feeds(monkeypatch, tmp_path):
     monkeypatch.setenv("ATLAS_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("ATLAS_BUZZ_FILE", str(tmp_path / "buzz" / "buzz.json"))
     monkeypatch.setenv("ATLAS_PREDICT_MODE", "off")  # prediction tests pass their own config
+
+
+@pytest.fixture(autouse=True)
+def _no_embedding_model(monkeypatch):
+    """Tests never download the embedding model; tests that need meaning-based search
+    install a fake one with embeddings.set_embedder()."""
+    monkeypatch.setenv("ATLAS_BRAIN_EMBEDDINGS", "off")
