@@ -2,9 +2,10 @@
 the others, and every failure, stale price and missing symbol is written down.
 
 Steps (all free; none needs a new key):
+    universe  S&P 500 member list, refreshed weekly          (no key; public CSV on GitHub)
     prices    Alpaca daily bars for the universe            (paper keys, already on the server)
     news      Alpaca news since the last run                (paper keys)
-    rss       Yahoo + Google headlines for universe stocks   (no key)
+    rss       Yahoo + Google headlines for the core stocks  (no key; ~120 names, not all 500)
     macro     FRED yields, inflation, jobs, dollar, credit   (no key; Treasury/Cboe fallback)
     filings   SEC 8-K/10-Q/10-K events and Form 4 trades     (needs ATLAS_BRAIN_SEC_USER_AGENT)
     facts     SEC company numbers (cached a week)            (needs ATLAS_BRAIN_SEC_USER_AGENT)
@@ -21,7 +22,7 @@ from app.brain import activity, macro, market_data, news_ingest, sec, universe
 from app.brain.db import utcnow
 from app.brain.fetch import Fetcher
 
-STEPS = ("prices", "news", "rss", "macro", "filings", "facts")
+STEPS = ("universe", "prices", "news", "rss", "macro", "filings", "facts")
 ONE_TIME_STEPS = ("earnings_history",)  # only when asked for with --steps
 
 
@@ -37,6 +38,13 @@ def _short(out: dict[str, Any]) -> str:
     if errs:
         parts.append(f"{out.get('error_count', len(errs))} errors, first: {errs[0][:120]}")
     return ", ".join(parts) or "done"
+
+
+def _prune_cache(conn: sqlite3.Connection, max_bytes: int = 2_000_000) -> None:
+    """Drop very large cached downloads (whole SEC company files). They are re-downloadable
+    and only made brain.db and its daily backups big; the research tables keep the data."""
+    with conn:
+        conn.execute("DELETE FROM cache WHERE length(value) > ?", (max_bytes,))
 
 
 def broker_from_env():
@@ -59,8 +67,7 @@ def run(
     """progress: optional callable(str), told when each step starts and ends."""
     now = now or utcnow()
     fetchers = dict(fetchers or {})
-    syms = universe.symbols()
-    stocks = [s for s in syms if not universe.is_etf(s)]
+    _prune_cache(conn)
     report: dict[str, Any] = {"at": now.isoformat(timespec="seconds"), "steps": {}}
 
     def step(name: str, fn) -> None:
@@ -86,6 +93,17 @@ def run(
         if broker is None:
             raise RuntimeError("Alpaca keys not set (ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY)")
         return broker
+
+    def universe_step():
+        fetchers.setdefault("github", Fetcher(conn, "github", min_interval=1.0))
+        out = universe.refresh_sp500(fetchers["github"], now)
+        out["symbols"] = len(universe.symbols())
+        return out
+
+    step("universe", universe_step)
+    syms = universe.symbols()
+    stocks = [s for s in syms if not universe.is_etf(s)]
+    core_stocks = [s for s in universe.core_symbols() if not universe.is_etf(s)]
 
     def prices():
         b = needs_broker()
@@ -114,7 +132,7 @@ def run(
             )
         since = news_ingest.default_since(conn, now)
         return news_ingest.ingest_rss(
-            conn, {k: fetchers[k] for k in ("yahoo", "google")}, stocks, since, now
+            conn, {k: fetchers[k] for k in ("yahoo", "google")}, core_stocks, since, now
         )
 
     def macro_step():

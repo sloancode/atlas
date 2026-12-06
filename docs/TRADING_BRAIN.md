@@ -134,21 +134,27 @@ written to the activity log and the report, and the other steps still run.
 
 | Step | Source | Stored as |
 |---|---|---|
+| universe | the current S&P 500 member list (public CSV, github.com/datasets/s-and-p-500-companies), downloaded at most once a week; a broken or partial download is ignored and the saved copy kept | `universe_sp500.json` in the state dir |
 | prices | Alpaca daily bars (split and dividend adjusted, IEX feed), about 10 years on the first run (and once more if the stored history is shorter), then incremental, 50 symbols per call | `daily_bars`, plus a freshness check against Alpaca's market calendar |
 | news | Alpaca news since the last run (at most 3 days back); articles naming more than 3 stocks are skipped | memory records, evidence `reported`, event type guessed from keywords |
-| rss | Yahoo and Google headlines for the universe's stocks, 1 request a second | memory records; a headline already stored from another outlet becomes extra coverage |
+| rss | Yahoo and Google headlines for the core list's stocks (not all 500, which would take half an hour), 1 request a second | memory records; a headline already stored from another outlet becomes extra coverage |
 | macro | FRED public CSVs: 10y and 2y yields, curve, fed funds, CPI, unemployment, payrolls, dollar, high-yield spread, VIX, oil. If FRED doesn't deliver (it times out from some cloud servers), yields and the curve come from the US Treasury's daily yield-curve CSV and VIX from Cboe's VIX history CSV, the publishers FRED copies them from | `macro_series` |
 | filings | SEC 8-K / 10-Q / 10-K of the last 30 days (8-K item 2.02 = earnings release) and Form 4 insider trades | memory records (evidence `verified`), `insider_trades` |
 | earnings_history | one time, only with `--steps earnings_history`: past earnings releases (8-K item 2.02) for the last 10 years from each company's full SEC filing list, so the PEAD strategy can be backtested | memory records (evidence `verified`) |
-| facts | SEC XBRL company facts (revenue, profits, EPS, cash flow, capex, cash, debt, equity, shares), cached a week | `fundamentals`, with each value's filing date |
+| facts | SEC XBRL company facts (revenue, profits, EPS, cash flow, capex, cash, debt, equity, shares), each company at most once a week; the big download itself isn't cached (downloads over 2 MB never are, which keeps brain.db and its backups small) | `fundamentals`, with each value's filing date |
 
 - **Point in time:** `market_data.bars(until=day)` never returns later days;
   `sec.known_on(ticker, concept, day)` and `sec.quarters(...)` only return numbers filed by
   that day (a later restatement is ignored); `sec.quarters` derives a quarter from
   year-to-date figures when a filing only states those (cash flow in a 10-Q, the 10-K year); `sec.insider_summary(ticker, day)` only counts filings made by then.
-- **Universe:** `app/brain/universe.py`, about 125 liquid ETFs and large stocks with sectors.
-  Add more with `ATLAS_BRAIN_UNIVERSE_EXTRA=ABC,XYZ`. It is today's list, so backtests on it have
-  survivorship bias; they say so.
+- **Universe:** `app/brain/universe.py`: a core list of about 125 liquid ETFs and large stocks
+  with sectors, plus the current S&P 500 members (about 620 symbols in all), with GICS sectors.
+  `ATLAS_BRAIN_UNIVERSE=core` keeps the core list only (use it on a server with little memory:
+  a full backtest over 620 symbols needs about 800 MB). Add more with
+  `ATLAS_BRAIN_UNIVERSE_EXTRA=ABC,XYZ`. Both lists are today's names, so backtests on them have
+  survivorship bias (companies dropped from the index aren't there); they say so. After the
+  first run with the S&P 500, run `ingest --steps earnings_history` once more so the new
+  companies get their past earnings dates too.
 - **SEC contact line:** the SEC steps need `ATLAS_BRAIN_SEC_USER_AGENT="Your Name you@email"`
   (add it with `atlas-bot settings`). It is separate from the bot's `SEC_USER_AGENT`, so setting
   it can't change trading. Without it those steps report "unavailable".

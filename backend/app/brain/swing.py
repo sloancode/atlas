@@ -373,6 +373,64 @@ def earnings_days(conn) -> dict[str, set[str]]:
     return out
 
 
+class FastRow:
+    """One symbol's values on one day, read straight from numpy arrays. Behaves like the
+    pandas row the strategies were written for (r.close, "rs63" in r, r.get(...)), but is
+    many times faster to make, which matters with ~600 symbols x 2,500 days."""
+
+    __slots__ = ("_cols", "_i", "name_sym")
+
+    def __init__(self, cols: dict[str, Any], i: int, sym: str):
+        self._cols, self._i, self.name_sym = cols, i, sym
+
+    def __getattr__(self, key: str):
+        try:
+            return self._cols[key][self._i]
+        except KeyError:
+            raise AttributeError(key) from None
+
+    def __getitem__(self, key: str):
+        if key == "name_sym":
+            return self.name_sym
+        return self._cols[key][self._i]
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._cols or key == "name_sym"
+
+    def get(self, key: str, default=None):
+        return self[key] if key in self else default
+
+
+class FastPanel:
+    """Day -> row position and column arrays for every symbol of a panel (built once)."""
+
+    def __init__(self, panel: dict[str, pd.DataFrame]):
+        self.pos: dict[str, dict[pd.Timestamp, int]] = {}
+        self.cols: dict[str, dict[str, Any]] = {}
+        for sym, d in panel.items():
+            self.pos[sym] = {ts: i for i, ts in enumerate(d.index)}
+            self.cols[sym] = {c: d[c].to_numpy() for c in d.columns if c != "name_sym"}
+        self.ranks: dict[pd.Timestamp, dict[str, float]] = {}
+
+    def row(self, sym: str, day: pd.Timestamp) -> FastRow | None:
+        i = self.pos[sym].get(day)
+        return None if i is None else FastRow(self.cols[sym], i, sym)
+
+    def value(self, sym: str, day: pd.Timestamp, col: str):
+        i = self.pos[sym].get(day)
+        return None if i is None else self.cols[sym][col][i]
+
+
+_FAST: dict[str, Any] = {"panel": None, "fast": None}
+
+
+def fast_panel(panel: dict[str, pd.DataFrame]) -> FastPanel:
+    """The FastPanel for this panel, reused while the same panel object is being simulated."""
+    if _FAST["panel"] is not panel:
+        _FAST.update(panel=panel, fast=FastPanel(panel))
+    return _FAST["fast"]
+
+
 def _context(
     panel: dict[str, pd.DataFrame],
     day: pd.Timestamp,
@@ -380,22 +438,27 @@ def _context(
     strat: Strategy,
     earnings: dict[str, set[str]],
 ) -> Ctx:
-    r126 = {
-        s: d.at[day, "ret126"]
-        for s, d in panel.items()
-        if day in d.index and not universe.is_etf(s) and _ok(d.at[day, "ret126"])
-    }
-    ranked = sorted(r126, key=r126.get)
-    n = len(ranked)
-    ctx: Ctx = {"rank_ret126": {s: (i + 1) / n for i, s in enumerate(ranked)}}
+    fp = fast_panel(panel)
+    if day not in fp.ranks:
+        r126 = {}
+        for s in panel:
+            if universe.is_etf(s):
+                continue
+            v = fp.value(s, day, "ret126")
+            if v is not None and _ok(v):
+                r126[s] = v
+        ranked = sorted(r126, key=r126.get)
+        n = len(ranked)
+        fp.ranks[day] = {s: (i + 1) / n for i, s in enumerate(ranked)}
+    ctx: Ctx = {"rank_ret126": fp.ranks[day]}
     month_start = prev_day is not None and day.month != prev_day.month
     ctx["month_start"] = month_start
     if month_start:
-        r63 = {
-            s: panel[s].at[day, "ret63"]
-            for s in universe.SECTOR_ETFS
-            if s in panel and day in panel[s].index and _ok(panel[s].at[day, "ret63"])
-        }
+        r63 = {}
+        for s in universe.SECTOR_ETFS:
+            v = fp.value(s, day, "ret63") if s in panel else None
+            if v is not None and _ok(v):
+                r63[s] = v
         ctx["top_sectors"] = set(
             sorted(r63, key=r63.get, reverse=True)[: strat.params.get("top_n", 3)]
         )
@@ -418,6 +481,7 @@ def simulate(
 ) -> Result:
     """Run one strategy over [start, end] (trading days of the benchmark)."""
     earnings = earnings or {}
+    fp = fast_panel(panel)
     bench = panel[bench_symbol]
     days = [d for d in bench.index if pd.Timestamp(start) <= d <= pd.Timestamp(end)]
     if len(days) < 2:
@@ -464,16 +528,16 @@ def simulate(
     for day in days:
         # 1) the open: fill exits, then entries decided at yesterday's close
         for sym, reason in list(pending_exits.items()):
-            d = panel[sym]
-            if sym in positions and day in d.index:
-                close_pos(sym, float(d.at[day, "open"]), day, reason)
+            o = fp.value(sym, day, "open")
+            if sym in positions and o is not None:
+                close_pos(sym, float(o), day, reason)
                 del pending_exits[sym]
         eq_open = cash + sum(p["qty"] * last_close.get(s, p["entry"]) for s, p in positions.items())
         for sym, atr in pending_entries:
-            d = panel[sym]
-            if sym in positions or day not in d.index or len(positions) >= cfg.max_positions:
+            o = fp.value(sym, day, "open")
+            if sym in positions or o is None or len(positions) >= cfg.max_positions:
                 continue
-            px = float(d.at[day, "open"]) * (1 + slip)
+            px = float(o) * (1 + slip)
             stop = px - strat.stop_atr * atr
             if stop <= 0 or px < cfg.min_price:
                 continue
@@ -502,11 +566,11 @@ def simulate(
         pending_entries = []
         # 2) during the day: stops (gaps fill at the open) and targets; stop wins ties
         for sym in list(positions):
-            d, pos = panel[sym], positions[sym]
-            if day not in d.index:
+            pos, r = positions[sym], fp.row(sym, day)
+            if r is None:
                 notes.append(f"{day.date()} {sym}: no bar, position carried")
                 continue
-            o, h, lo = (float(d.at[day, k]) for k in ("open", "high", "low"))
+            o, h, lo = float(r.open), float(r.high), float(r.low)
             pos["high"], pos["low"] = max(pos["high"], h), min(pos["low"], lo)
             if o <= pos["stop"]:
                 close_pos(sym, o, day, "stop (gap)")
@@ -515,31 +579,27 @@ def simulate(
             elif pos["target"] and h >= pos["target"]:
                 close_pos(sym, max(o, pos["target"]), day, "target")
         # 3) the close: mark to market, then exit and entry signals for tomorrow's open
-        for sym, d in panel.items():
-            if day in d.index:
-                last_close[sym] = float(d.at[day, "close"])
+        rows = {}
+        for sym in panel:
+            r = fp.row(sym, day)
+            if r is not None:
+                rows[sym] = r
+                last_close[sym] = float(r.close)
         ctx = _context(panel, day, prev_day, strat, earnings)
         for sym, pos in positions.items():
             pos["held"] += 1
-            d = panel[sym]
-            if day not in d.index:
+            r = rows.get(sym)
+            if r is None:
                 continue
-            r = d.loc[day]
             reason = strat.exit(r, ctx, strat.params, pos)
             if reason is None and pos["held"] >= strat.max_hold:
                 reason = "time limit"
             if reason:
                 pending_exits[sym] = reason
         cands = []
-        for sym, d in panel.items():
-            if (
-                sym in positions
-                or day not in d.index
-                or sym == bench_symbol
-                and strat.name != "sector_rotation"
-            ):
+        for sym, r in rows.items():
+            if sym in positions or sym == bench_symbol and strat.name != "sector_rotation":
                 continue
-            r = d.loc[day]
             if not _ok(r.atr14) or r.close < cfg.min_price:
                 continue
             score = strat.entry(r, ctx, strat.params)

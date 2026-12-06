@@ -140,6 +140,8 @@ def update_fundamentals(
         if not cik:
             missing.append(t)
             continue
+        if _checked_recently(conn, f"facts_checked:{t.upper()}", now, FACTS_EVERY):
+            continue
         try:
             data = json.loads(f.text(FACTS_URL.format(cik=cik), ttl=7 * 86400))
         except (FetchError, ValueError) as exc:
@@ -157,7 +159,22 @@ def update_fundamentals(
                 rows,
             )
         added += conn.total_changes - before
-    return {"added": added, "errors": errors, "not_at_sec": missing}
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO cache (key, fetched_at, value) VALUES (?, ?, ?)",
+                (f"facts_checked:{t.upper()}", iso(now), "1"),
+            )
+    return {"added": added, "errors": errors[:20], "not_at_sec": missing}
+
+
+FACTS_EVERY = timedelta(days=7)  # company numbers change at most quarterly
+
+
+def _checked_recently(conn: sqlite3.Connection, key: str, now: datetime, every: timedelta) -> bool:
+    row = conn.execute("SELECT fetched_at FROM cache WHERE key = ?", (key,)).fetchone()
+    if not row:
+        return False
+    return now - datetime.fromisoformat(row[0]) < every
 
 
 def known_on(
