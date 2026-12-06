@@ -70,7 +70,8 @@ def test_v1_database_is_upgraded_in_place(tmp_path):
     v1_tables = tuple(
         t
         for t in db.APPEND_ONLY
-        if t not in ("fundamentals", "insider_trades", "forecasts", "forecast_outcomes")
+        if t
+        not in ("fundamentals", "insider_trades", "forecasts", "forecast_outcomes", "llm_calls")
     )
     c.executescript(db.SCHEMA + db._guards(v1_tables))
     c.execute("PRAGMA user_version = 1")

@@ -20,6 +20,7 @@ from app.brain import (
     db,
     evaluate,
     journal,
+    llm,
     notes,
     pipeline,
     reports,
@@ -109,6 +110,7 @@ def run_daily(
         )
         paths.append(reports.write(vault, *reports.dashboard(conn, day, now), now))
         paths.append(truth.write_dashboard(vault, truth.report(conn), now))
+        paths.append(llm.write_note(vault, llm.status(conn, now), now))
         return paths
 
     out["notes"] = step("reports", write_notes) or []
