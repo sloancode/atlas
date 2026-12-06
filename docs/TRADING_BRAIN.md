@@ -152,7 +152,9 @@ written to the activity log and the report, and the other steps still run.
   `ATLAS_BRAIN_UNIVERSE=core` keeps the core list only (use it on a server with little memory:
   a full backtest over 620 symbols needs about 800 MB). Add more with
   `ATLAS_BRAIN_UNIVERSE_EXTRA=ABC,XYZ`. Both lists are today's names, so backtests on them have
-  survivorship bias (companies dropped from the index aren't there); they say so. After the
+  survivorship bias; they say so. To cut most of it, backtests (and replays) never buy or rank
+  a stock before the day it joined the S&P 500 (from the list's "Date added"); companies later
+  dropped from the index are still missing. The long SEC steps print progress every 50 companies. After the
   first run with the S&P 500, run `ingest --steps earnings_history` once more so the new
   companies get their past earnings dates too.
 - **SEC contact line:** the SEC steps need `ATLAS_BRAIN_SEC_USER_AGENT="Your Name you@email"`

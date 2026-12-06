@@ -178,24 +178,56 @@ def sp500_path() -> Path:
     return state_dir() / SP500_FILE
 
 
-_loaded: dict[str, Any] = {"key": None, "members": {}}
+_loaded: dict[str, Any] = {"key": None, "members": {}, "added": {}}
 
 
-def sp500() -> dict[str, str]:
-    """Saved S&P 500 members as {symbol: sector}; empty when none were downloaded yet."""
+def _load() -> None:
     path = sp500_path()
     try:
         key = (str(path), path.stat().st_mtime)
     except OSError:
-        return {}
+        _loaded.update(key=None, members={}, added={})
+        return
     if _loaded["key"] != key:
         try:
             data = json.loads(path.read_text())
             members = {str(k).upper(): str(v) for k, v in (data.get("members") or {}).items()}
+            added = {str(k).upper(): str(v) for k, v in (data.get("added") or {}).items()}
         except (OSError, ValueError, AttributeError):
-            members = {}
-        _loaded.update(key=key, members=members)
+            members, added = {}, {}
+        _loaded.update(key=key, members=members, added=added)
+
+
+def sp500() -> dict[str, str]:
+    """Saved S&P 500 members as {symbol: sector}; empty when none were downloaded yet."""
+    _load()
     return dict(_loaded["members"])
+
+
+def joined() -> dict[str, str]:
+    """{symbol: day it joined the S&P 500} for the saved members (empty with
+    ATLAS_BRAIN_UNIVERSE=core). Backtests don't buy a stock before that day, which removes the
+    worst of the hindsight in using today's members (buying future winners before they were
+    big enough to be picked). Companies that were later dropped are still missing."""
+    if mode() == "core":
+        return {}
+    _load()
+    return dict(_loaded["added"])
+
+
+def parse_sp500_added(text: str) -> dict[str, str]:
+    """{symbol: YYYY-MM-DD it was added to the index} from the constituents CSV."""
+    out: dict[str, str] = {}
+    for r in csv.DictReader(io.StringIO(text)):
+        sym = (r.get("Symbol") or "").strip().upper()
+        day = (r.get("Date added") or "").strip()[:10]
+        try:
+            datetime.strptime(day, "%Y-%m-%d")
+        except ValueError:
+            continue
+        if sym:
+            out[sym] = day
+    return out
 
 
 def parse_sp500(text: str) -> dict[str, str]:
@@ -225,11 +257,13 @@ def refresh_sp500(fetcher, now: datetime | None = None, force: bool = False) -> 
     try:
         saved = json.loads(path.read_text())
         age = now - datetime.fromisoformat(saved["downloaded_at"])
-        if not force and age < SP500_MAX_AGE:
+        if not force and age < SP500_MAX_AGE and saved.get("added"):
             return {"members": len(saved.get("members") or {}), "fresh": True}
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    members = parse_sp500(fetcher.text(SP500_URL, ttl=0))
+    text = fetcher.text(SP500_URL, ttl=0)
+    members = parse_sp500(text)
+    added = {k: v for k, v in parse_sp500_added(text).items() if k in members}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(
@@ -238,6 +272,7 @@ def refresh_sp500(fetcher, now: datetime | None = None, force: bool = False) -> 
                 "downloaded_at": now.isoformat(timespec="seconds"),
                 "source": SP500_URL,
                 "members": members,
+                "added": added,
             },
             indent=0,
             sort_keys=True,

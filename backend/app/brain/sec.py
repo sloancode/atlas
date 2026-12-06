@@ -130,12 +130,19 @@ def parse_facts(data: dict, ticker: str, now: datetime) -> list[tuple]:
 
 
 def update_fundamentals(
-    conn: sqlite3.Connection, f: Fetcher, tickers: Iterable[str], now: datetime | None = None
+    conn: sqlite3.Connection,
+    f: Fetcher,
+    tickers: Iterable[str],
+    now: datetime | None = None,
+    progress=None,
 ) -> dict[str, Any]:
     now = now or utcnow()
     cmap = ticker_map(f)
     added, errors, missing = 0, [], []
-    for t in tickers:
+    tickers = list(tickers)
+    for n_done, t in enumerate(tickers):
+        if progress and n_done and n_done % 50 == 0:
+            progress(f"  {n_done}/{len(tickers)} companies")
         cik = cmap.get(t.upper())
         if not cik:
             missing.append(t)
@@ -289,6 +296,7 @@ def update_filings(
     tickers: Iterable[str],
     days: int = 30,
     now: datetime | None = None,
+    progress=None,
 ) -> dict[str, Any]:
     """New 8-K/10-Q/10-K filings (last `days`) as records; Form 4 trades into insider_trades."""
     now = now or utcnow()
@@ -296,7 +304,10 @@ def update_filings(
     cmap = ticker_map(f)
     since = (now - timedelta(days=days)).date().isoformat()
     new_records, insider_rows, errors = 0, 0, []
-    for t in tickers:
+    tickers = list(tickers)
+    for n_done, t in enumerate(tickers):
+        if progress and n_done and n_done % 50 == 0:
+            progress(f"  {n_done}/{len(tickers)} companies")
         cik = cmap.get(t.upper())
         if not cik:
             continue
@@ -324,6 +335,7 @@ def backfill_earnings(
     tickers: Iterable[str],
     years: int = 10,
     now: datetime | None = None,
+    progress=None,
 ) -> dict[str, Any]:
     """One-time: past earnings releases (8-K item 2.02) for the last `years`, from each
     company's full SEC filing list (the "recent" block plus older pages). Only earnings
@@ -333,7 +345,10 @@ def backfill_earnings(
     cmap = ticker_map(f)
     since = (now - timedelta(days=365 * years)).date().isoformat()
     added, companies, errors = 0, 0, []
-    for t in tickers:
+    tickers = list(tickers)
+    for n_done, t in enumerate(tickers):
+        if progress and n_done and n_done % 50 == 0:
+            progress(f"  {n_done}/{len(tickers)} companies")
         cik = cmap.get(t.upper())
         if not cik:
             continue

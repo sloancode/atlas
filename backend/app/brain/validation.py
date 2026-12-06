@@ -31,7 +31,9 @@ MIN_PROFIT_FACTOR = 1.1
 MAX_DD_MULT = 1.5
 MAX_GRID = 9  # parameter combinations tried per walk-forward window, at most
 CAVEATS = (
-    "Universe is today's large liquid names (survivorship bias: winners are over-represented).",
+    "Universe is today's large liquid names (survivorship bias: winners are over-represented)."
+    " Stocks are only bought from the day they joined the S&P 500, but companies later dropped"
+    " from the index are missing.",
     "IEX-feed volume is a slice of the market; volume rules use ratios only.",
     "Adjusted prices approximate dividends; no borrow, tax or corporate-action detail.",
 )

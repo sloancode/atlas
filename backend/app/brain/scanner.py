@@ -63,6 +63,8 @@ def scan(
                 if sym != universe.BENCHMARK and name == names[0]:
                     skipped_stale += 1
                 continue
+            if not swing.fast_panel(panel).member(sym, today):  # not in the index yet (replays)
+                continue
             row = d.loc[today]
             if row["close"] < swing.SimConfig().min_price:
                 continue
