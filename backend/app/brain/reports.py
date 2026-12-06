@@ -304,7 +304,7 @@ def dashboard(conn: sqlite3.Connection, day: str, now: datetime) -> tuple[str, d
         f"{len(led['open'])} open, {led['closed_trades']} closed",
         "",
         "Links: [[Prediction accuracy]] · [[Paper ledger]] · "
-        "[[Strategy performance]] · [[Risk management]]",
+        "[[Strategy performance]] · [[Paper readiness]] · [[Risk management]]",
     ]
     return "09-Dashboards/Dashboard.md", {"kind": "dashboard"}, "\n".join(lines)
 
