@@ -261,6 +261,10 @@ def summarize(report: dict) -> str:
         parts.append(
             f"{len(failed)} FAILED: " + "; ".join(str(r.get("result", ""))[:80] for r in failed[:3])
         )
+    an = report.get("analyst") or {}
+    if an.get("status"):  # shows whether the Claude analyst is on, reviewing, or failing
+        n = len(an.get("decisions") or [])
+        parts.append(f"analyst: {str(an['status'])[:80]}" + (f" ({n} decisions)" if n else ""))
     pm = report.get("predictions") or {}
     if pm.get("orders"):
         done = [o for o in pm["orders"] if o.get("placed")]

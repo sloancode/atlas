@@ -171,3 +171,12 @@ def test_one_cycle_trades_with_live_rules(monkeypatch, tmp_path):
     server.one_cycle("k", "s", True, "test")
     assert seen["cfg"] is LIVE
     assert seen["predict"] is True
+
+
+def test_summarize_shows_the_analyst_status():
+    report = {
+        "market_open": True,
+        "rounds": [{"summary": "nothing to do"}],
+        "analyst": {"status": "reviewed by claude-haiku", "decisions": [{"symbol": "AAA"}]},
+    }
+    assert "analyst: reviewed by claude-haiku (1 decisions)" in server.summarize(report)
