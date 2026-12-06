@@ -10,14 +10,20 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import timedelta
 
-from app.brain import activity, db, notes
+from app.brain import activity, db, notes, retrieval
 from app.brain.config import BrainConfig, ModeError
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.brain")
-    p.add_argument("command", choices=["status", "check", "backup", "notes"])
+    p.add_argument("command", choices=["status", "check", "backup", "notes", "search"])
+    p.add_argument("text", nargs="?", default="", help="words to search for (search only)")
+    p.add_argument("--ticker")
+    p.add_argument("--category")
+    p.add_argument("--days", type=int, help="only records from the last N days")
+    p.add_argument("--limit", type=int, default=10)
     args = p.parse_args(argv)
     try:
         cfg = BrainConfig.from_env()
@@ -41,6 +47,17 @@ def main(argv: list[str] | None = None) -> int:
             problems = db.check(conn)
             print("healthy" if not problems else "\n".join(problems))
             return 1 if problems else 0
+        if args.command == "search":
+            now = db.utcnow()
+            since = now - timedelta(days=args.days) if args.days else None
+            f = retrieval.Filters(ticker=args.ticker, category=args.category, since=since)
+            hits = retrieval.search(conn, args.text or None, None, f, now, args.limit)
+            if not hits:
+                print("Nothing found in memory.")
+            for h in hits:
+                print(h.summary())
+            print(f"(semantic search: unavailable, {retrieval.SEMANTIC['reason']})")
+            return 0
         if args.command == "notes":
             if cfg.vault_dir is None:
                 print("error: set ATLAS_VAULT_DIR (run 'atlas-bot vault' first)", file=sys.stderr)

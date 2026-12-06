@@ -20,7 +20,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 1. Audit and plan | done (Dec 6, 2026) |
 | 2. Foundation: config, modes, database, memory records, activity log, backups | done |
 | 3. Obsidian notes: folder tree, system notes, safe note writer, record notes | done |
-| 4. Search (keyword, filters, similar setups) | planned |
+| 4. Search (keyword, filters, similar setups, combined ranking) | done |
 | 5. Research pipeline (Alpaca, SEC, RSS, FRED, breadth) | planned |
 | 7. Swing backtester and validation | planned (before agents) |
 | 6. Research agents | planned |
@@ -76,6 +76,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain check    # integrity, broken links, missing append-only guards
 .venv/bin/python -m app.brain backup   # gzipped copy into brain-backups/
 .venv/bin/python -m app.brain notes    # create Trading-Brain/ folders in the vault (safe to repeat)
+.venv/bin/python -m app.brain search "export ban" --ticker NVDA --days 365
 ```
 
 ## Notes in Obsidian (phase 3)
@@ -90,6 +91,27 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 - Record notes show properties (id, ticker, evidence, source, published, retrieved, flags),
   a "historical record" line, corrections as separate `v2`, `v3` notes, and outside text as an
   escaped quote, so nothing from the web can run as Obsidian code or links.
+
+## Search (phase 4)
+
+`app/brain/retrieval.py`:
+
+- `keyword()`: full-text search with BM25 ranking. Every word is quoted, so search text can't
+  inject search operators.
+- `recent()`: filters only: ticker, category, sector, event type, strategy, regime, source,
+  evidence, market, date range. Latest versions only unless `all_versions=True`.
+- `similar()`: "similar setups / similar market conditions" by comparing numeric features
+  stored in a record's `meta["features"]` (e.g. RSI, ATR %, gap, relative volume), each scaled
+  by its spread. Records sharing fewer than 2 features are skipped.
+- `search()`: combines them. Score = 0.65 relevance + 0.2 source reliability + 0.15 recency
+  (30-day half-life), halved for outdated or disputed records. Relevance dominates, so a
+  closely matching old record beats an unrelated new one.
+- `context_for()`: what an agent sees before a decision: hits with their age, flags and
+  coverage, the number of independent stories, and warnings (fewer than 5 observations is
+  "not a statistical pattern"; historical or flagged results). An empty memory returns
+  `found: 0` and "Do not assume any".
+- Text-embedding ("semantic") search is **not available** (no embedding model or key). Every
+  result says so.
 
 ## What needs no key, and what is not available
 
