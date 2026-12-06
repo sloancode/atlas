@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -36,6 +36,8 @@ APPEND_ONLY = (
     "api_usage",
     "fundamentals",
     "insider_trades",
+    "forecasts",
+    "forecast_outcomes",
 )
 
 SCHEMA = """
@@ -333,7 +335,49 @@ CREATE TABLE IF NOT EXISTS short_interest (
 );
 """
 
-MIGRATIONS = {1: SCHEMA, 2: SCHEMA_V2, 3: SCHEMA_V3}
+# Schema v4 (Phase 2 truth engine): one row per forecast and horizon, written before the
+# outcome is known; outcomes are separate rows. Both append-only.
+SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS forecasts (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('research', 'scan', 'live_bot')),
+    proposal_id TEXT,
+    ticker TEXT NOT NULL,
+    sector TEXT,
+    strategy TEXT,
+    regime TEXT,
+    direction TEXT NOT NULL CHECK (direction IN ('up', 'down')),
+    expected_move_pct REAL,          -- NULL when no honest estimate exists
+    horizon_days INTEGER NOT NULL CHECK (horizon_days > 0),
+    due_at TEXT NOT NULL,
+    confidence REAL CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 1),
+    reference_price REAL NOT NULL,
+    reference_day TEXT NOT NULL,
+    stop REAL,
+    actionable INTEGER NOT NULL CHECK (actionable IN (0, 1)),
+    evidence_for TEXT NOT NULL DEFAULT '[]',
+    evidence_against TEXT NOT NULL DEFAULT '[]',
+    model_version TEXT NOT NULL,
+    prompt_version TEXT,
+    data_timestamp TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS forecasts_due ON forecasts(due_at);
+CREATE TABLE IF NOT EXISTS forecast_outcomes (
+    id INTEGER PRIMARY KEY,
+    forecast_id TEXT NOT NULL REFERENCES forecasts(id),
+    scored_at TEXT NOT NULL,
+    exit_day TEXT,
+    actual_return_pct REAL,          -- price change over the horizon (NULL: couldn't score)
+    direction_hit INTEGER CHECK (direction_hit IN (0, 1)),
+    error_pct REAL,                  -- actual minus expected move (NULL without an estimate)
+    trade_return_pct REAL,           -- what a trade would have made: stop, costs, side
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS forecast_outcomes_f ON forecast_outcomes(forecast_id);
+"""
+
+MIGRATIONS = {1: SCHEMA, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4}
 
 
 class BrainDBError(RuntimeError):

@@ -28,6 +28,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 9. Daily, weekly, monthly reports, dashboard, daily timer | done |
 | 10. Replay evaluation | done |
 | 11. Paper-trading readiness gates | done (real paper orders not built: owner decision) |
+| 2-B. Performance truth engine (forecasts from research, scan and the live bot, scored at 1/5/20/60 days) | done |
 
 ## Operating modes (`ATLAS_BRAIN_MODE`)
 
@@ -51,7 +52,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v3)
+## Database tables (schema v4)
 
 | Table | Holds |
 |---|---|
@@ -63,6 +64,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `current_records` (view) | latest version of each record, with first-created and last-updated times |
 | `records_fts` | keyword search index (BM25) |
 | `predictions`, `prediction_outcomes` | measurable forecasts with a fixed horizon, and their scores |
+| `forecasts`, `forecast_outcomes` | truth engine: one row per idea and horizon (1/5/20/60 days), and its score |
 | `proposals`, `trade_events`, `risk_checks` | trade theses (also rejected ones), simulated trade life, risk verdicts |
 | `strategy_versions`, `backtests` | every strategy version and every test run with its full config |
 | `activity_log`, `api_usage` | what each part did, and how many calls each provider got |
@@ -86,6 +88,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain daily    # everything above in order, plus reports and a backup
 .venv/bin/python -m app.brain replay   # re-run research on past days, check the next 20 days
 .venv/bin/python -m app.brain readiness  # the gates before real paper orders are proposed
+.venv/bin/python -m app.brain truth    # score due forecasts, write the Intelligence dashboard
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -262,6 +265,31 @@ its facts (with numbers and dates), its interpretation, its warnings, and the da
   live predictions, calibrated strong-candidate calls, 20+ simulated trades over ~3 months,
   profitable after costs, drawdown under 10%, and the owner's approval. The last gate is never
   automatic. Nothing places real paper orders today; live trading stays locked.
+
+## Performance truth engine (phase 2-B)
+
+`app/brain/truth.py`. Every idea becomes a forecast before its outcome is known, then gets scored
+against real prices. Forecasts and scores are append-only; a forecast is never edited or deleted.
+
+- **Sources.** `research` (each journal proposal), `scan` (each entry-rule match the daily run
+  finds, direction up, no confidence) and `live_bot` (entry orders the paper bot actually filled,
+  read from Alpaca's closed orders for the last 7 days; crypto and unfilled orders skipped).
+- **Horizons.** One row per horizon: 1, 5, 20 and 60 trading days. The expected move is the
+  stored 20-day history average scaled by days (only when 30+ past cases exist, otherwise empty).
+  A live fill imported late only gets the horizons that had not ended yet.
+- **Each row keeps** ticker, sector, strategy, market regime that day (SPY trend label),
+  direction, expected move, confidence, reference price and day, stop, whether it was actionable
+  (strong candidate that passed risk), evidence for and against, model and prompt version, and
+  the data time.
+- **Scoring** (`truth`, also in the daily run): actual return, direction right or wrong, error
+  versus the expected move, and the trade result (stop checked day by day, gaps fill at the open,
+  minus 0.2% costs). Rows with no prices 10 days after their horizon are marked unscorable.
+- **Report** (`09-Dashboards/Intelligence Dashboard.md`): accuracy with a 95% range, average
+  move, trade win rate and average trade, by source, horizon, strategy, sector, regime,
+  confidence band, ticker (5+ scored) and actionable-only. Any group under 30 scored forecasts
+  is labelled too small. Nothing is shown until a horizon has passed.
+- **Limits.** The older `predictions` table (2 per research idea) keeps running alongside it.
+  Scan forecasts have no confidence or stop; live-bot forecasts have no expected move or stop.
 
 ## Swing backtester and validation (phase 7)
 
