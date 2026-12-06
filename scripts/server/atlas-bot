@@ -42,6 +42,8 @@ atlas-bot brain ingest   download today's research data (prices, news, macro, SE
 atlas-bot brain search "words" --ticker NVDA   look something up in the research memory
 atlas-bot brain backtest   test the swing strategies on stored prices (writes strategy notes)
 atlas-bot brain research NVDA   run every research agent on one stock (never trades)
+atlas-bot brain scan       find stocks matching the strategies today, research the top 5
+atlas-bot brain journal    score predictions that are due, update the simulated paper ledger
 HELP
   ;;
 esac

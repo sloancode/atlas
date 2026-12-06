@@ -27,6 +27,7 @@ def research(
     equity: float = 100_000.0,
     positions: dict[str, float] | None = None,
     now: datetime | None = None,
+    drawdown_pct: float = 0.0,
 ) -> dict[str, Any]:
     now = now or utcnow()
     ticker = ticker.upper()
@@ -53,7 +54,7 @@ def research(
             hold_days=20,
             strategy=strategy,
         )
-        rk, _ = agents.risk_analyst(conn, proposal, day, equity, positions)
+        rk, _ = agents.risk_analyst(conn, proposal, day, equity, positions, drawdown_pct)
         reports.append(rk)
     review = agents.reviewer(reports)
     out = {
