@@ -399,3 +399,14 @@ def test_cli_research_prints_conclusion_and_writes_note(monkeypatch, tmp_path, c
     out = capsys.readouterr().out
     assert out.startswith("AAPL as of 2026-05-29:") and "technical" in out
     assert "note: 02-Company-Research/Company-Profiles/2026-05-29 AAPL research.md" in out
+
+
+def test_catalyst_counts_weekend_news_only_in_a_live_run(conn):
+    put(conn, "AAPL", frame(walk(60, 50)))
+    sat = datetime(2026, 5, 30, 15, tzinfo=UTC)
+    news_ingest.store_article(
+        conn, "yahoo_rss", "Apple wins big contract", "", None, sat, ["AAPL"], NOW
+    )
+    assert "No news" in agents.catalyst_analyst(conn, "AAPL", LAST).findings[0]  # replay
+    live = agents.catalyst_analyst(conn, "AAPL", LAST, until=NOW)
+    assert live.metrics["stories"] == 1

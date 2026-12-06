@@ -382,12 +382,22 @@ def stock_analyst(conn: sqlite3.Connection, ticker: str, day: str, price: float 
 # ---------- 4. news and catalysts ----------
 
 
-def catalyst_analyst(conn: sqlite3.Connection, ticker: str, day: str, days: int = 10) -> Report:
+def catalyst_analyst(
+    conn: sqlite3.Connection,
+    ticker: str,
+    day: str,
+    days: int = 10,
+    until: datetime | None = None,
+) -> Report:
+    """News and filings from `days` before `day` up to `until` (default: the end of `day`).
+    A live run passes the current time, so weekend and after-hours news counts; a replay of a
+    past day leaves it out, so nothing published later can leak in."""
     rep = Report(
         "catalyst", ticker, day, "neutral", data_used=[f"news:{ticker}", f"filings:{ticker}"]
     )
-    end = datetime.fromisoformat(day + "T23:59:59+00:00")
-    start = end - pd.Timedelta(days=days)
+    end_of_day = datetime.fromisoformat(day + "T23:59:59+00:00")
+    end = max(until, end_of_day) if until else end_of_day
+    start = end_of_day - pd.Timedelta(days=days)
     recs = retrieval.recent(
         conn, retrieval.Filters(ticker=ticker, since=start, until=end), limit=100
     )

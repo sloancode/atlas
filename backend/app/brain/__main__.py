@@ -145,6 +145,9 @@ def main(argv: list[str] | None = None) -> int:
             for r in out["reports"]:
                 first = r["findings"][0] if r["findings"] else (r["warnings"] or [""])[0]
                 print(f"  {r['agent']:10} {r['stance']:12} {first[:110]}")
+                for line in r["findings"][1:]:
+                    if line.startswith("Rejected:"):
+                        print(f"  {'':10} {'':12} {line[:110]}")
             if cfg.vault_dir is not None:
                 print(f"note: {research.write_note(cfg.vault_dir, out)}")
             activity.record(conn, "research", ticker, out["conclusion"])
