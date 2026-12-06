@@ -185,6 +185,74 @@ def known_on(
 # ---------- filings as memory records ----------
 
 
+def _known(conn: sqlite3.Connection, ticker: str, concept: str, day: str) -> list[dict[str, Any]]:
+    """Every period of a concept filed by `day`, the latest filing per period (any form)."""
+    rows = conn.execute(
+        "SELECT period_start, period_end, fiscal_period, form, filed, value, unit "
+        "FROM fundamentals WHERE ticker = ? AND concept = ? AND filed <= ? "
+        "ORDER BY period_end DESC, filed DESC",
+        (ticker.upper(), concept, day),
+    ).fetchall()
+    seen, out = set(), []
+    for r in rows:
+        key = (r["period_start"], r["period_end"])
+        if key not in seen:
+            seen.add(key)
+            out.append(dict(r))
+    return out
+
+
+def _days(r: dict[str, Any]) -> int:
+    return (date.fromisoformat(r["period_end"]) - date.fromisoformat(r["period_start"])).days
+
+
+def quarters(conn: sqlite3.Connection, ticker: str, concept: str, day: str) -> list[dict[str, Any]]:
+    """Three-month values known on `day`, newest first.
+
+    Filings often state only year-to-date amounts (cash flow in a 10-Q covers 6 or 9 months;
+    a 10-K covers the year), so a missing quarter is derived from two cumulative periods that
+    start on the same day: 9 months minus 6 months, the year minus 9 months. Those are marked
+    derived=True and carry the later filing's date."""
+    known = [r for r in _known(conn, ticker, concept, day) if r.get("period_start")]
+    out = {r["period_end"]: dict(r, derived=False) for r in known if 80 <= _days(r) <= 100}
+    by_start: dict[str, list[dict[str, Any]]] = {}
+    for r in known:
+        by_start.setdefault(r["period_start"], []).append(r)
+    for rows in by_start.values():
+        rows.sort(key=lambda r: r["period_end"])
+        for prev, cur in zip(rows, rows[1:], strict=False):
+            if cur["period_end"] in out or not 80 <= _days(cur) - _days(prev) <= 100:
+                continue
+            start = date.fromisoformat(prev["period_end"]) + timedelta(days=1)
+            out[cur["period_end"]] = dict(
+                cur,
+                period_start=start.isoformat(),
+                value=cur["value"] - prev["value"],
+                filed=max(cur["filed"], prev["filed"]),
+                derived=True,
+            )
+    return sorted(out.values(), key=lambda r: r["period_end"], reverse=True)
+
+
+def ttm(rows: list[dict[str, Any]]) -> float | None:
+    """Sum of the latest four consecutive quarters (from `quarters`), else None."""
+    if len(rows) < 4:
+        return None
+    four = rows[:4]
+    span = (
+        date.fromisoformat(four[0]["period_end"]) - date.fromisoformat(four[-1]["period_start"])
+    ).days
+    return sum(r["value"] for r in four) if 350 <= span <= 380 else None
+
+
+def latest_instant(
+    conn: sqlite3.Connection, ticker: str, concept: str, day: str
+) -> dict[str, Any] | None:
+    """Most recent balance-sheet value (no period start) known on `day`."""
+    rows = [r for r in _known(conn, ticker, concept, day) if not r.get("period_start")]
+    return rows[0] if rows else None
+
+
 def recent_filings(sub: dict) -> list[dict[str, Any]]:
     rec = ((sub.get("filings") or {}).get("recent")) or {}
     keys = ("accessionNumber", "filingDate", "form", "primaryDocument", "items", "reportDate")

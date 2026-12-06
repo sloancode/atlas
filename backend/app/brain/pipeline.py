@@ -5,7 +5,7 @@ Steps (all free; none needs a new key):
     prices    Alpaca daily bars for the universe            (paper keys, already on the server)
     news      Alpaca news since the last run                (paper keys)
     rss       Yahoo + Google headlines for universe stocks   (no key)
-    macro     FRED yields, inflation, jobs, dollar, credit   (no key)
+    macro     FRED yields, inflation, jobs, dollar, credit   (no key; Treasury/Cboe fallback)
     filings   SEC 8-K/10-Q/10-K events and Form 4 trades     (needs ATLAS_BRAIN_SEC_USER_AGENT)
     facts     SEC company numbers (cached a week)            (needs ATLAS_BRAIN_SEC_USER_AGENT)
 """
@@ -117,8 +117,12 @@ def run(
         )
 
     def macro_step():
-        fetchers.setdefault("fred", Fetcher(conn, "fred", min_interval=0.5))
-        return macro.update(conn, fetchers["fred"], now=now)
+        fetchers.setdefault("fred", Fetcher(conn, "fred", min_interval=0.5, timeout=30.0))
+        fetchers.setdefault("treasury", Fetcher(conn, "treasury", min_interval=1.0))
+        fetchers.setdefault("cboe", Fetcher(conn, "cboe", min_interval=1.0))
+        return macro.update(
+            conn, fetchers["fred"], now=now, treasury=fetchers["treasury"], cboe=fetchers["cboe"]
+        )
 
     def sec_fetcher() -> Fetcher:
         if "sec" not in fetchers:

@@ -40,6 +40,8 @@ atlas-bot reports    list the daily full reports (~/.cache/atlas/reports)
 atlas-bot brain status   research memory: mode, files, record counts, API calls
 atlas-bot brain ingest   download today's research data (prices, news, macro, SEC)
 atlas-bot brain search "words" --ticker NVDA   look something up in the research memory
+atlas-bot brain backtest   test the swing strategies on stored prices (writes strategy notes)
+atlas-bot brain research NVDA   run every research agent on one stock (never trades)
 HELP
   ;;
 esac
