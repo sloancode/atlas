@@ -22,6 +22,7 @@ from app.brain.db import utcnow
 from app.brain.fetch import Fetcher
 
 STEPS = ("prices", "news", "rss", "macro", "filings", "facts")
+ONE_TIME_STEPS = ("earnings_history",)  # only when asked for with --steps
 
 
 def _short(out: dict[str, Any]) -> str:
@@ -135,6 +136,7 @@ def run(
     step("macro", macro_step)
     step("filings", lambda: sec.update_filings(conn, sec_fetcher(), stocks, now=now))
     step("facts", lambda: sec.update_fundamentals(conn, sec_fetcher(), stocks, now=now))
+    step("earnings_history", lambda: sec.backfill_earnings(conn, sec_fetcher(), stocks, now=now))
     for f in fetchers.values():
         f.close()
     return report

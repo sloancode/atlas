@@ -99,10 +99,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if problems else 0
         if args.command == "ingest":
             steps = tuple(args.steps.split(",")) if args.steps else pipeline.STEPS
-            unknown = [s for s in steps if s not in pipeline.STEPS]
+            unknown = [s for s in steps if s not in pipeline.STEPS + pipeline.ONE_TIME_STEPS]
             if unknown:
                 print(
-                    f"error: unknown steps {unknown}; choose from {pipeline.STEPS}", file=sys.stderr
+                    f"error: unknown steps {unknown}; "
+                    f"choose from {pipeline.STEPS + pipeline.ONE_TIME_STEPS}",
+                    file=sys.stderr,
                 )
                 return 2
             try:
