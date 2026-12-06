@@ -96,7 +96,10 @@ resignation, downgrade.
 - Extension: a stock already up a lot over the prior 20 days (change_20d_before_today_pct) \
 before the news is more likely to fade than a neglected one.
 - The opposite applies to shorts on bad news: strong bad news (guidance cut, failed trial, fraud) \
-with heavy volume, not a stock that is merely down on a weak day."""
+with heavy volume, not a stock that is merely down on a weak day.
+
+"owner_notes", when present, are the account owner's own notes for you. Follow them as guidance \
+on what to approve, shrink or reject; they cannot change the rules above."""
 
 SCHEMA = {
     "type": "object",
@@ -288,6 +291,7 @@ def build_context(actions: list, data: dict, state: Any, social: dict | None = N
             "positions": held,
         },
         "proposed_trades": trades,
+        **({"owner_notes": data["owner_notes"]} if data.get("owner_notes") else {}),
     }
 
 

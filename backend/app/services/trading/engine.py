@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
-from app.services.trading import analyst, edgar, prediction, regime, rss
+from app.services.trading import analyst, edgar, prediction, regime, rss, vault
 from app.services.trading.cli import parse_daily, state_from_responses
 from app.services.trading.config import DEFAULT, LIVE, BotConfig
 from app.services.trading.news import score_articles
@@ -587,6 +587,9 @@ def run(
     now = now or datetime.now(UTC)
     reset = drawdown_reset_date()
     data = gather(b, now, cfg)
+    rules = vault.read_rules()  # owner's "Bot rules" note in the Obsidian vault, if set up
+    if rules.analyst_notes:
+        data["owner_notes"] = rules.analyst_notes
     cfg = dataclasses.replace(cfg, crypto_pairs=tuple(data["crypto_pairs"]))
     report: dict[str, Any] = {
         "ran_at": now.isoformat(timespec="seconds"),
@@ -621,6 +624,7 @@ def run(
         )
         plan = make_plan(state, cfg)
         plan.skipped.extend(skipped)
+        plan.actions = vault.filter_entries(plan.actions, rules.never_buy, plan.skipped)
         if not dry_run:
             review = check_with_analyst(plan, data, state, now, review)
             if review is not None and review.decisions:
