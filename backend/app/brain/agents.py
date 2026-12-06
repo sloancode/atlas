@@ -27,7 +27,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from app.brain import macro, market_data, memory, retrieval, risk, sec, short_interest, universe
+from app.brain import (
+    macro,
+    market_data,
+    memory,
+    quality,
+    retrieval,
+    risk,
+    sec,
+    short_interest,
+    universe,
+)
 from app.brain.db import iso, utcnow
 from app.services.market.indicators import rsi, swing_levels
 from app.services.trading import regime as bot_regime
@@ -440,7 +450,15 @@ def catalyst_analyst(
         return rep
     stories = memory.independent_evidence(conn, [r["id"] for r in recs])
     verified = [r for r in recs if r["evidence"] == "verified"]
-    tone = sum(score_text(r["title"]) for r in recs if r["category"] == "news")
+    q = quality.summarize(conn, recs)
+    labels = q["labels"]
+    # opinions and rumors don't move the tone: only reported events (or unlabelled news) count
+    tone = sum(
+        score_text(r["title"])
+        for r in recs
+        if r["category"] == "news"
+        and labels.get(r["id"], {}).get("claim_type") not in ("opinion", "rumor")
+    )
     types = sorted({r["event_type"] for r in recs if r["event_type"]})
     rep.metrics.update(
         stories=stories, verified_filings=len(verified), headline_tone=tone, event_types=types
@@ -450,13 +468,39 @@ def catalyst_analyst(
     )
     for r in recs[:5]:
         cov = memory.coverage(conn, r["id"])
+        lab = labels.get(r["id"])
+        tag = r["evidence"]
+        if lab:
+            tag += f", {lab['claim_type']}"
+            if lab["confirmed_by"]:
+                tag += ", confirmed by a filing"
+            elif not lab["verifiable"]:
+                tag += ", unverifiable"
+            if lab["freshness"] != "fresh":
+                tag += f", {lab['freshness']}"
         rep.findings.append(
-            f"{(r['published_at'] or r['retrieved_at'])[:10]} [{r['evidence']}] {r['title'][:140]}"
+            f"{(r['published_at'] or r['retrieved_at'])[:10]} [{tag}] {r['title'][:140]}"
             + (f" ({cov} outlets)" if cov > 1 else "")
         )
+    if q["labelled"]:
+        types = ", ".join(f"{v} {k}" for k, v in sorted(q["by_type"].items()))
+        rep.findings.append(
+            f"News quality ({'/'.join(q['labelled_by'])} labels): {types}; "
+            f"{q['confirmed_by_filing']} confirmed by a company filing, "
+            f"{q['unverifiable']} can't be verified"
+        )
+        rep.metrics["quality"] = {k: v for k, v in q.items() if k != "labels"}
+        if q["unverifiable"] * 2 > q["labelled"]:
+            rep.warnings.append("Most of this news can't be verified (opinions, rumors)")
+        if q["stale"] or q["old_events"]:
+            rep.warnings.append(
+                f"{q['stale']} stories were stale and {q['old_events']} re-reported old events"
+            )
+    for a, b in q["conflicts"][:3]:
+        rep.warnings.append(f"Conflicting reports: '{a[:80]}' vs '{b[:80]}'")
     df = market_data.bars(conn, ticker, until=day)
     first = min((r["published_at"] or r["retrieved_at"])[:10] for r in recs)
-    before = df[df.index < pd.Timestamp(first)]
+    before = df[df.index < pd.Timestamp(first)] if not df.empty else df
     if not before.empty and not df.empty:
         moved = df["close"].iloc[-1] / before["close"].iloc[-1] - 1
         rep.metrics["move_since_first_story_pct"] = _r(moved * 100)

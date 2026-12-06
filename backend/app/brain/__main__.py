@@ -34,6 +34,7 @@ from app.brain import (
     notes,
     pipeline,
     promotion,
+    quality,
     research,
     retrieval,
     scanner,
@@ -68,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
             "claude",
             "promote",
             "memory",
+            "quality",
         ],
     )
     p.add_argument(
@@ -440,6 +442,39 @@ def main(argv: list[str] | None = None) -> int:
             sem = retrieval.semantic_status()
             state = f"on, {sem['model']}" if sem["available"] else f"off, {sem['reason']}"
             print(f"(meaning-based search: {state})")
+            return 0
+        if args.command == "quality":
+            ticker = (args.text or args.ticker or "").strip().upper()
+            if ticker:
+                try:
+                    broker = pipeline.broker_from_env()
+                except Exception:  # noqa: BLE001 - weekday fallback for the date
+                    broker = None
+                day = research.last_close_day(broker).isoformat()
+                out = quality.assess_ticker(conn, ticker, day)
+                print(f"{ticker}: {json.dumps(out)}")
+                recs = [
+                    r
+                    for r in retrieval.recent(conn, retrieval.Filters(ticker=ticker), limit=15)
+                    if r["category"] == "news"
+                ]
+                labels = quality.latest(conn, [r["id"] for r in recs])
+                for r in recs:
+                    lab = labels.get(r["id"])
+                    if lab:
+                        conf = (
+                            "filing-confirmed"
+                            if lab["confirmed_by"]
+                            else ("verifiable" if lab["verifiable"] else "unverifiable")
+                        )
+                        print(
+                            f"  {lab['claim_type']:8} {conf:16} {lab['freshness']:9} "
+                            f"{r['title'][:90]}"
+                        )
+            rep = quality.report(conn, db.utcnow())
+            print(json.dumps({k: v for k, v in rep.items() if k != "by_source"}, indent=2))
+            if cfg.vault_dir is not None:
+                print(f"note: {quality.write_dashboard(cfg.vault_dir, conn)}")
             return 0
         if args.command == "memory":
             arg = (args.text or "").strip()

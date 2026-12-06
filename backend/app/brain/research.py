@@ -13,7 +13,17 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from app.brain import adversary, agents, journal, llm, market_data, memory, notes, risk
+from app.brain import (
+    adversary,
+    agents,
+    journal,
+    llm,
+    market_data,
+    memory,
+    notes,
+    quality,
+    risk,
+)
 from app.brain.db import utcnow
 
 MODEL_VERSION = "rules-v1"  # no language model; bump when agent rules change
@@ -174,6 +184,8 @@ def research_and_record(
     """Research with the simulated ledger's equity, positions and drawdown, let the
     adversarial reviewer challenge it, then write the idea and its predictions into the
     journal (with the verdict after the review)."""
+    claude = claude or llm.Claude(conn, now=now)
+    quality.assess_ticker(conn, ticker, day.isoformat(), claude, now)  # label news first
     led = journal.ledger(conn)
     out = research(
         conn,
