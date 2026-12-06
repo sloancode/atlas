@@ -40,6 +40,7 @@ class Fetcher:
         user_agent: str = "atlas-research",
         min_interval: float = 0.2,
         max_bytes: int = 30_000_000,
+        max_cache_bytes: int = 2_000_000,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -52,6 +53,7 @@ class Fetcher:
         self.provider = provider
         self.min_interval = min_interval
         self.max_bytes = max_bytes
+        self.max_cache_bytes = max_cache_bytes  # bigger bodies aren't kept (keeps brain.db small)
         self._sleep, self._clock, self._now, self._waits = sleep, clock, now, waits
         self._last = -1e9
         self.max_failures = max_failures
@@ -138,7 +140,7 @@ class Fetcher:
                 raise FetchError(f"{self.provider}: response too large ({len(resp.content)} bytes)")
             activity.usage(self.conn, self.provider, endpoint, ok=True)
             body = resp.text
-            if ttl > 0:
+            if ttl > 0 and len(body) <= self.max_cache_bytes:
                 self._store(key, body)
             return body
         raise FetchError(f"{self.provider}: gave up on {endpoint}")  # pragma: no cover
