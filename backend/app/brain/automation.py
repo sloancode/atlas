@@ -25,6 +25,7 @@ from app.brain import (
     reports,
     research,
     scanner,
+    truth,
 )
 from app.brain.db import utcnow
 
@@ -59,6 +60,9 @@ def run_daily(
 
     ingest = step("ingest", lambda: pipeline.run(conn, broker, steps, now=now))
     scan = step("scan", lambda: scanner.scan(conn))
+    if scan and "candidates" in scan:
+        out["scan_forecasts"] = step("forecasts", lambda: truth.record_scan(conn, scan, now))
+    out["live_trades"] = step("live_trades", lambda: truth.import_live_fills(conn, broker, now))
     day = (
         scan["day"] if scan and "day" in scan else research.last_close_day(broker, now).isoformat()
     )
@@ -79,6 +83,7 @@ def run_daily(
 
     out["researched"] = step("research", research_top) or []
     review = step("journal", lambda: journal.review(conn, now))
+    out["truth"] = step("truth", lambda: truth.score(conn, now))
 
     def write_notes():
         if vault is None:
@@ -103,6 +108,7 @@ def run_daily(
             evaluate.write(vault, *evaluate.readiness_note(evaluate.readiness(conn, now), now), now)
         )
         paths.append(reports.write(vault, *reports.dashboard(conn, day, now), now))
+        paths.append(truth.write_dashboard(vault, truth.report(conn), now))
         return paths
 
     out["notes"] = step("reports", write_notes) or []

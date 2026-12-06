@@ -67,7 +67,11 @@ def bar(day, c=100.0, **kw):
 def test_v1_database_is_upgraded_in_place(tmp_path):
     path = tmp_path / "b.db"
     c = sqlite3.connect(path)
-    v1_tables = tuple(t for t in db.APPEND_ONLY if t not in ("fundamentals", "insider_trades"))
+    v1_tables = tuple(
+        t
+        for t in db.APPEND_ONLY
+        if t not in ("fundamentals", "insider_trades", "forecasts", "forecast_outcomes")
+    )
     c.executescript(db.SCHEMA + db._guards(v1_tables))
     c.execute("PRAGMA user_version = 1")
     c.close()

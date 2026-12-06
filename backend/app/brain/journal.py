@@ -28,7 +28,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.brain import market_data, notes
+from app.brain import market_data, notes, truth
 from app.brain.db import iso, utcnow
 
 HORIZON = 20  # trading days
@@ -174,6 +174,7 @@ def record(conn: sqlite3.Connection, result: dict[str, Any], now: datetime | Non
                 prop["price_day"],
             ),
         )
+    truth.record_research(conn, pid, result, now)
     return pid
 
 

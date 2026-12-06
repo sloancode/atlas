@@ -35,6 +35,7 @@ from app.brain import (
     scanner,
     sec,
     swing,
+    truth,
     universe,
     validation,
 )
@@ -59,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             "daily",
             "replay",
             "readiness",
+            "truth",
         ],
     )
     p.add_argument(
@@ -273,6 +275,30 @@ def main(argv: list[str] | None = None) -> int:
                     f"note: {evaluate.write(cfg.vault_dir, *evaluate.replay_note(out, now), now)}"
                 )
             activity.record(conn, "evaluate", "replay", json.dumps(out["by_conclusion"]))
+            return 0
+        if args.command == "truth":
+            sc = truth.score(conn)
+            rep = truth.report(conn)
+            c, o = rep["counts"], rep["overall"]
+            print(
+                f"forecasts: {c['recorded']} recorded, {c['scored']} scored "
+                f"({sc['scored']} just now), {c['open']} open, {c['unscorable']} unscorable"
+            )
+            if o["n"]:
+                print(
+                    f"direction right {o['direction_accuracy_pct']}% "
+                    f"(95% range {o['accuracy_range_pct'][0]}-{o['accuracy_range_pct'][1]}%); "
+                    f"as trades: win {o['trade_win_rate_pct']}%, avg {o['avg_trade_pct']}%"
+                )
+                for k, v in rep["by_source"].items():
+                    print(
+                        f"  {k:9} n={v['n']:5} right {v['direction_accuracy_pct']}%  "
+                        f"avg trade {v['avg_trade_pct']}%"
+                    )
+            else:
+                print("no forecast has reached its horizon yet")
+            if cfg.vault_dir is not None:
+                print(f"note: {truth.write_dashboard(cfg.vault_dir, rep)}")
             return 0
         if args.command == "readiness":
             out = evaluate.readiness(conn)
