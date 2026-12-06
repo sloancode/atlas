@@ -35,6 +35,11 @@ from app.services.trading.planner import ET, Action, PlannerError, make_plan
 ALLOWED_HOSTS = (ALPACA_PAPER_BASE_URL, ALPACA_DATA_BASE_URL)
 MAX_CANDIDATES = 100  # stocks scanned per run (one snapshot call, one daily-bars page)
 NEWS_LOOKBACK_MINUTES = 60
+# Alpaca's free plan allows ~200 requests a minute. On HTTP 429 wait and try again this many times.
+RATE_LIMIT_WAITS = (2.0, 5.0)
+# Crypto strategy codes (learning.KINDS). When none of them may open trades, the bot only needs
+# bars for coins it holds and for the prediction-market price model, not the whole crypto list.
+CRYPTO_KINDS = frozenset({"cb", "cn"})
 NEWS_MAX_PAGES = 10  # Alpaca returns at most 50 articles per page
 FEEDS = ("iex", "sip", "delayed_sip")
 
@@ -57,7 +62,14 @@ class EngineError(RuntimeError):
 class PaperBroker:
     """Minimal Alpaca client for the runner. Paper trading host + data host only."""
 
-    def __init__(self, key: str, secret: str, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self,
+        key: str,
+        secret: str,
+        transport: httpx.BaseTransport | None = None,
+        waits: tuple[float, ...] = RATE_LIMIT_WAITS,
+        sleep=time.sleep,
+    ):
         if not key or not secret:
             raise EngineError("Set ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY (paper keys).")
         self._http = httpx.Client(
@@ -65,6 +77,8 @@ class PaperBroker:
             timeout=30.0,
             transport=transport,
         )
+        self._waits = waits
+        self._sleep = sleep
 
     def close(self) -> None:
         self._http.close()
@@ -72,10 +86,18 @@ class PaperBroker:
     def _req(self, method: str, base: str, path: str, **kw) -> httpx.Response:
         if base not in ALLOWED_HOSTS:
             raise EngineError("Refusing to call a non-paper Alpaca host.")
-        try:
-            resp = self._http.request(method, f"{base}{path}", **kw)
-        except httpx.HTTPError as exc:
-            raise EngineError(f"Alpaca network error: {type(exc).__name__}") from None
+        for wait in (*self._waits, None):
+            try:
+                resp = self._http.request(method, f"{base}{path}", **kw)
+            except httpx.HTTPError as exc:
+                raise EngineError(f"Alpaca network error: {type(exc).__name__}") from None
+            if resp.status_code != 429 or wait is None:
+                break
+            try:  # Alpaca may say how long to wait; never wait more than 10 s inside a cycle
+                wait = min(max(float(resp.headers.get("retry-after", wait)), wait), 10.0)
+            except ValueError:
+                pass
+            self._sleep(wait)
         if resp.status_code in (401, 403):
             raise EngineError("Alpaca rejected the keys (they must be PAPER keys).")
         return resp
@@ -298,6 +320,11 @@ def dollar_volume_24h(rows: list[dict], now: datetime) -> float:
     return sum(float(r.get("v") or 0) * float(r.get("vw") or r.get("c") or 0) for r in closed)
 
 
+def prediction_pairs() -> tuple[str, ...]:
+    """Coins the prediction-market price model reads (prediction.CRYPTO_SERIES)."""
+    return tuple(sorted(set(prediction.CRYPTO_SERIES.values())))
+
+
 def crypto_universe(
     b: PaperBroker, now: datetime, cfg: BotConfig, held: list[str]
 ) -> tuple[tuple[str, ...], dict[str, list], str]:
@@ -324,6 +351,11 @@ def crypto_universe(
                 out.append(f"{norm(h)[:-3]}/USD")
         return out
 
+    if cfg.entry_kinds is not None and not (cfg.entry_kinds & CRYPTO_KINDS):
+        # No crypto entries allowed (config.LIVE): skip the asset list and the all-coin download
+        # every cycle. Keep held coins (stops and exits) and the prediction model's coins.
+        pairs = tuple(dict.fromkeys([*held_pairs(cfg.crypto_pairs), *prediction_pairs()]))
+        return pairs, _crypto_bars(b, pairs, now), "held and prediction coins only"
     if not cfg.crypto_discover:
         return fallback("fixed list (crypto_discover off)")
     try:

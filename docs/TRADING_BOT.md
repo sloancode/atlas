@@ -37,7 +37,8 @@ late). Each run:
 2. reads the last hour of Alpaca news and scores it with keyword lists (`news.py`: "beats
    estimates", "raises guidance", "upgrade" count as good; "misses", "downgrade", "lawsuit",
    "offering" as bad), from −2 to +2 per symbol;
-3. always: hourly crypto bars for the 12 coins;
+3. always: hourly crypto bars for the 12 coins (with `config.LIVE`, which opens no crypto
+   trades, only for coins it holds and the prediction-market coins);
 4. when the stock market is open: scans the most active stocks, the biggest movers and stocks
    in the news (up to 40), with their snapshots, 45 days of daily bars and, where a short could
    trigger, Alpaca's borrow info;

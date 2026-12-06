@@ -1,0 +1,89 @@
+# Trading Brain (research memory)
+
+The Trading Brain is the research and record-keeping side of Atlas. It collects research,
+remembers it, tests strategy ideas and keeps an honest record of every prediction and trade
+idea. **It never places orders and never changes the bot's trading rules** (`config.LIVE`).
+Any change to how the bot trades still needs the owner's approval.
+
+Code lives here, in `backend/app/brain/` (public repo, code only). Data never goes in this repo:
+
+| What | Where |
+|---|---|
+| Structured records (SQLite) | `brain.db` in the server's state folder (`ATLAS_BRAIN_DB` to change) |
+| Backups | `brain-backups/` next to the database (gzipped, newest 7 kept) |
+| Readable notes | `Trading-Brain/` in the private vault repo (`ATLAS_VAULT_DIR`) |
+
+## Build status
+
+| Phase | Status |
+|---|---|
+| 1. Audit and plan | done (Dec 6, 2026) |
+| 2. Foundation: config, modes, database, memory records, activity log, backups | **this module** |
+| 3. Obsidian notes | next |
+| 4. Search (keyword, filters, similar setups) | planned |
+| 5. Research pipeline (Alpaca, SEC, RSS, FRED, breadth) | planned |
+| 7. Swing backtester and validation | planned (before agents) |
+| 6. Research agents | planned |
+| 8. Trade journal and prediction tracking | planned |
+| 9. Daily, weekly, monthly reports and dashboards | planned |
+| 10-11. Evaluation and paper validation | planned |
+
+## Operating modes (`ATLAS_BRAIN_MODE`)
+
+- `research` (default): research and reports only. No trades of any kind.
+- `paper`: also tracks **simulated** trades in the database. Still never sends orders.
+- `live`: designed for later and refused on purpose. Setting it stops every brain command.
+
+## History rules
+
+- Research, predictions, proposals, trade events, risk checks, strategy versions, backtests,
+  the activity log and API usage are **append-only**. SQLite triggers refuse any UPDATE or DELETE.
+- A correction is a new version (`memory.correct`) that points at the one it replaces and says
+  why. The original stays exactly as written.
+- Stale or disputed research gets a flag row (`outdated`, `disputed`, `duplicate`; `cleared`
+  cancels earlier flags). Nothing is deleted.
+- The same story from several outlets is stored once (`story_key`); extra outlets are kept as
+  coverage and are **not** counted as extra evidence (`memory.independent_evidence`).
+- Every record keeps its source link, publication time, retrieval time and evidence level
+  (`verified`, `reported`, `derived`, `hypothesis`). Times without a time zone are refused.
+- A lookup that finds nothing returns nothing. The system never fills a gap with a made-up record.
+- Text from news, filings and web pages is stored as data only. It is never run or followed as
+  instructions.
+
+## Database tables (schema v1)
+
+| Table | Holds |
+|---|---|
+| `sources` | where information comes from, with a 0-1 reliability score |
+| `records` | versioned memory records (news, filings, research, regime, lessons, notes) |
+| `record_sources` | extra outlets for the same story |
+| `record_links` | related / supports / contradicts links between records |
+| `record_flags` | outdated, disputed, duplicate, cleared |
+| `current_records` (view) | latest version of each record, with first-created and last-updated times |
+| `records_fts` | keyword search index (BM25) |
+| `predictions`, `prediction_outcomes` | measurable forecasts with a fixed horizon, and their scores |
+| `proposals`, `trade_events`, `risk_checks` | trade theses (also rejected ones), simulated trade life, risk verdicts |
+| `strategy_versions`, `backtests` | every strategy version and every test run with its full config |
+| `activity_log`, `api_usage` | what each part did, and how many calls each provider got |
+| `cache` | short-lived downloads; the only table whose rows may be replaced |
+
+## Commands
+
+Run from `backend/` (on the server: `cd ~/atlas/backend`):
+
+```
+.venv/bin/python -m app.brain status   # mode, file locations, row counts, API calls (30 days)
+.venv/bin/python -m app.brain check    # integrity, broken links, missing append-only guards
+.venv/bin/python -m app.brain backup   # gzipped copy into brain-backups/
+```
+
+## What needs no key, and what is not available
+
+Works with what Atlas already has: Alpaca paper data (IEX feed), SEC EDGAR (needs a
+`SEC_USER_AGENT` name and email, not a key), Yahoo and Google News RSS, FRED public CSV files,
+TraderMonty breadth CSVs.
+
+Not available without a paid plan or a key: a reliable forward earnings calendar, analyst
+estimates and revisions, consolidated (SIP) volume, reliable options data, AI-written research
+(`ANTHROPIC_API_KEY`), and embedding-based search. These are reported as unavailable, never
+guessed.

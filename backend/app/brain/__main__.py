@@ -1,0 +1,53 @@
+"""Command line: python -m app.brain {status,backup,check}
+
+status   where the files are, the mode, and how many records of each kind exist
+check    database health (integrity, links, append-only guards); exit 1 on problems
+backup   write a gzipped copy to <state dir>/brain-backups (keeps the newest 7)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from app.brain import activity, db
+from app.brain.config import BrainConfig, ModeError
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m app.brain")
+    p.add_argument("command", choices=["status", "check", "backup"])
+    args = p.parse_args(argv)
+    try:
+        cfg = BrainConfig.from_env()
+        conn = db.connect(cfg.db_path)
+    except (ModeError, db.BrainDBError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        if args.command == "status":
+            out = {
+                "mode": cfg.mode.value,
+                "database": str(cfg.db_path),
+                "notes": str(cfg.vault_dir) if cfg.vault_dir else "not set (ATLAS_VAULT_DIR)",
+                "schema_version": db.SCHEMA_VERSION,
+                "rows": db.counts(conn),
+                "api_usage_30d": activity.usage_summary(conn),
+            }
+            print(json.dumps(out, indent=2))
+            return 0
+        if args.command == "check":
+            problems = db.check(conn)
+            print("healthy" if not problems else "\n".join(problems))
+            return 1 if problems else 0
+        path = db.backup(conn, cfg.db_path.parent / "brain-backups")
+        activity.record(conn, "system", "backup", str(path))
+        print(path)
+        return 0
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
