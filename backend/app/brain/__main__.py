@@ -11,13 +11,13 @@ import argparse
 import json
 import sys
 
-from app.brain import activity, db
+from app.brain import activity, db, notes
 from app.brain.config import BrainConfig, ModeError
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.brain")
-    p.add_argument("command", choices=["status", "check", "backup"])
+    p.add_argument("command", choices=["status", "check", "backup", "notes"])
     args = p.parse_args(argv)
     try:
         cfg = BrainConfig.from_env()
@@ -41,6 +41,14 @@ def main(argv: list[str] | None = None) -> int:
             problems = db.check(conn)
             print("healthy" if not problems else "\n".join(problems))
             return 1 if problems else 0
+        if args.command == "notes":
+            if cfg.vault_dir is None:
+                print("error: set ATLAS_VAULT_DIR (run 'atlas-bot vault' first)", file=sys.stderr)
+                return 2
+            made = notes.init_vault(cfg.vault_dir, db.utcnow())
+            activity.record(conn, "notes", "init", json.dumps(made))
+            print(f"{cfg.vault_dir}: {made['folders']} folders and {made['notes']} notes written")
+            return 0
         path = db.backup(conn, cfg.db_path.parent / "brain-backups")
         activity.record(conn, "system", "backup", str(path))
         print(path)

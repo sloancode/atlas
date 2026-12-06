@@ -18,8 +18,8 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | Phase | Status |
 |---|---|
 | 1. Audit and plan | done (Dec 6, 2026) |
-| 2. Foundation: config, modes, database, memory records, activity log, backups | **this module** |
-| 3. Obsidian notes | next |
+| 2. Foundation: config, modes, database, memory records, activity log, backups | done |
+| 3. Obsidian notes: folder tree, system notes, safe note writer, record notes | done |
 | 4. Search (keyword, filters, similar setups) | planned |
 | 5. Research pipeline (Alpaca, SEC, RSS, FRED, breadth) | planned |
 | 7. Swing backtester and validation | planned (before agents) |
@@ -75,7 +75,21 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain status   # mode, file locations, row counts, API calls (30 days)
 .venv/bin/python -m app.brain check    # integrity, broken links, missing append-only guards
 .venv/bin/python -m app.brain backup   # gzipped copy into brain-backups/
+.venv/bin/python -m app.brain notes    # create Trading-Brain/ folders in the vault (safe to repeat)
 ```
+
+## Notes in Obsidian (phase 3)
+
+- `notes.init_vault` creates the `00-System` ... `10-System-Logs` tree with an index note per
+  top folder. It is safe to run again: it never touches an existing note.
+- `00-System`: SYSTEM-OVERVIEW, AGENT-INSTRUCTIONS, TRADING-PHILOSOPHY, MEMORY-RULES and
+  CHANGELOG are written once and are the owner's to edit. RISK-MANAGEMENT and DATA-SOURCES are
+  rebuilt from the code each run, so they always match `config.LIVE`.
+- Bot notes carry `generated: true`. The bot only rewrites its own generated notes, never a note
+  a person wrote, and never a record or thesis note (those are written once).
+- Record notes show properties (id, ticker, evidence, source, published, retrieved, flags),
+  a "historical record" line, corrections as separate `v2`, `v3` notes, and outside text as an
+  escaped quote, so nothing from the web can run as Obsidian code or links.
 
 ## What needs no key, and what is not available
 
