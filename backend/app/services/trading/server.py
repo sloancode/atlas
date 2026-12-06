@@ -41,7 +41,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app.services.trading import analyst, engine
+from app.services.trading import analyst, engine, vault
 from app.services.trading.config import LIVE
 from app.services.trading.planner import ET, PlannerError
 
@@ -354,6 +354,10 @@ def serve(
     buzz_day: str | None = None
     errors_in_row = 0
     cycles = 0
+    vault_folder = vault.vault_dir()  # Obsidian vault (docs/OBSIDIAN.md); None = off
+    syncer = vault.Syncer(vault_folder, log, clock=clock) if vault_folder else None
+    if vault_folder:
+        log(f"Obsidian vault: writing notes to {vault_folder}")
     while not stop.is_set():
         woke = trigger.wait(next_due - clock())
         if stop.is_set():
@@ -380,12 +384,20 @@ def serve(
                 "dry_run": dry_run,
             }
         )
+        if vault_folder and syncer:
+            try:
+                vault.record_cycle(report, datetime.now(UTC), line, vault_folder)
+            except OSError as exc:
+                log(f"vault note not written: {exc}")
+            syncer.maybe_sync()
         # Back off on repeated errors (bad keys, Alpaca down) so we don't hammer the API.
         wait = interval if errors_in_row < 3 else min(interval * errors_in_row, 900)
         next_due = last_start + wait
         if buzz and buzz_due(datetime.now(UTC), buzz_day):
             buzz_day = datetime.now(UTC).astimezone(ET).date().isoformat()
             run_buzz_in_background()
+    if syncer:  # push the last notes before stopping
+        syncer.maybe_sync(force=True, background=False)
     return cycles
 
 

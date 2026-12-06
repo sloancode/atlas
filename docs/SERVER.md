@@ -94,6 +94,7 @@ again after a reboot.
 | `atlas-bot scorecard` | win rate, avg win vs loss, drawdown, vs holding SPY |
 | `atlas-bot predict` | prediction markets: what Alpaca sends back, the strategy's money and results |
 | `atlas-bot reports` | daily full reports (JSON lines, 14 days kept) |
+| `atlas-bot vault` | connect the bot to your Obsidian vault, one time ([OBSIDIAN.md](OBSIDIAN.md)) |
 
 Settings you can change (in `atlas-bot settings`) are listed in
 `scripts/server/atlas.env.example`: cycle interval, which streams, data feed, drawdown reset
