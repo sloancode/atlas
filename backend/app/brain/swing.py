@@ -5,7 +5,9 @@ How the simulator avoids fooling itself:
   * signals are read at a day's close and filled at the NEXT day's open, plus slippage;
   * a stop that the price gaps through fills at the open, not at the stop (gap risk);
   * if one day touches both the stop and the target, the stop is assumed (worst case);
-  * no margin, long only, a cap per position and on the number of positions;
+  * no margin, a cap per position and on the number of positions;
+  * shorts (strategies with side "short"/"both") set aside cash equal to the sale, pay a
+    yearly borrow fee, and their stop sits above the entry (a gap up fills at the open);
   * every trade pays slippage on both sides.
 
 Prices are split- and dividend-adjusted (Alpaca adjustment=all), so returns roughly include
@@ -46,6 +48,7 @@ def indicators(df: pd.DataFrame, bench: pd.DataFrame | None = None) -> pd.DataFr
     d.loc[down == 0, "rsi2"] = 100.0
     d["hi55_prior"] = h.rolling(55).max().shift(1)
     d["lo20_prior"] = lo.rolling(20).min().shift(1)
+    d["lo55_prior"] = lo.rolling(55).min().shift(1)
     d["vol20_prior"] = d["volume"].rolling(20).mean().shift(1)
     d["ret63"] = c / c.shift(63) - 1
     d["ret126"] = c / c.shift(126) - 1
@@ -78,6 +81,8 @@ class Strategy:
     target_r: float | None = None  # take profit at this many times the stop distance
     max_hold: int = 20
     needs: tuple[str, ...] = ()  # extra context the strategy needs (e.g. "earnings")
+    # "long", "short", or "both" (then entry returns (score, "long"|"short"))
+    side: str = "long"
 
     def with_params(self, **kw) -> Strategy:
         return replace(self, params={**self.params, **kw})
@@ -184,6 +189,102 @@ def _pead_entry(r, ctx, p):
 
 def _no_exit(r, ctx, p, pos):
     return None
+
+
+def _surprise_entry(r, ctx, p):
+    """Day after a 10-Q/10-K: a big earnings surprise (SUE) that the price confirms.
+    Positive surprise + close above the 50-day -> buy; negative + below -> short."""
+    sue = ctx.get("sue_yesterday", {}).get(r.name_sym)
+    if sue is None or not _ok(r.sma50):
+        return None
+    if sue >= p["min_sue"] and r.close > r.sma50:
+        return (sue, "long")
+    if sue <= -p["min_sue"] and r.close < r.sma50:
+        return (-sue, "short")
+    return None
+
+
+# ---------- short side (profits when a stock falls) ----------
+
+
+def _short_breakdown_entry(r, ctx, p):
+    """Close below the prior 55-day low on heavy volume, below the 200-day average."""
+    if not _ok(r.lo55_prior, r.vol20_prior, r.sma200) or r.vol20_prior <= 0:
+        return None
+    rvol = r.volume / r.vol20_prior
+    return rvol if r.close < r.lo55_prior and rvol >= p["min_rvol"] and r.close < r.sma200 else None
+
+
+def _short_trend_entry(r, ctx, p):
+    """Close crosses below the 50-day average while the 50-day is below the 200-day."""
+    if not _ok(r.sma50, r.sma200, r.prev_close, r.prev_sma50):
+        return None
+    crossed = r.close < r.sma50 and r.prev_close >= r.prev_sma50
+    return (1 - r.close / r.sma200) if crossed and r.sma50 < r.sma200 else None
+
+
+def _short_weak_entry(r, ctx, p):
+    """6-month return in the bottom 10% and below the 50-day average."""
+    if not _ok(r.ret126, r.sma50) or r.close >= r.sma50:
+        return None
+    rank = ctx["rank_ret126"].get(r.name_sym)
+    return -r.ret126 if rank is not None and rank <= p["bottom_pct"] else None
+
+
+def _short_exit(r, ctx, p, pos):
+    return "back above 50-day average" if _ok(r.sma50) and r.close > r.sma50 else None
+
+
+def _short_breakdown_exit(r, ctx, p, pos):
+    return "back above 20-day average" if _ok(r.sma20) and r.close > r.sma20 else None
+
+
+# ---------- combined ----------
+
+CONFLUENCE_PARTS = (
+    "momentum",
+    "trend_following",
+    "breakout",
+    "pullback",
+    "mean_reversion",
+    "relative_strength",
+    "pead",
+)
+
+
+def _confluence_entry(r, ctx, p):
+    """At least `min_agree` of the long strategies' entry rules fire on the same day."""
+    hits = 0
+    for name in CONFLUENCE_PARTS:
+        st = STRATEGIES[name]
+        sc = st.entry(r, ctx, st.params)
+        if sc is not None and _ok(sc):
+            hits += 1
+    if hits < p["min_agree"]:
+        return None
+    return hits + (r.ret126 if _ok(r.ret126) else 0) / 100  # ties: stronger 6-month trend
+
+
+def _confluence_exit(r, ctx, p, pos):
+    return "below 50-day average" if _ok(r.sma50) and r.close < r.sma50 else None
+
+
+def _long_short_entry(r, ctx, p):
+    """Trend in both directions: trend-following buys and trend-break shorts, so it can
+    make money in rising and falling markets."""
+    up = _trend_entry(r, ctx, p)
+    if up is not None and _ok(up):
+        return (up, "long")
+    down = _short_trend_entry(r, ctx, p)
+    if down is not None and _ok(down):
+        return (down, "short")
+    return None
+
+
+def _long_short_exit(r, ctx, p, pos):
+    if pos.get("side") == "short":
+        return _short_exit(r, ctx, p, pos)
+    return _trend_exit(r, ctx, p, pos)
 
 
 STRATEGIES: dict[str, Strategy] = {
@@ -295,6 +396,91 @@ STRATEGIES: dict[str, Strategy] = {
             max_hold=20,
             needs=("earnings",),
         ),
+        Strategy(
+            "earnings_surprise",
+            "1",
+            "Event-Driven",
+            "Prices keep drifting after an unusually large earnings surprise (SUE), up or down.",
+            "earnings seasons with real surprises",
+            "when the surprise was already priced in by the press release",
+            _surprise_entry,
+            _no_exit,
+            {"min_sue": 2.0},
+            stop_atr=2.5,
+            max_hold=40,
+            needs=("sue",),
+            side="both",
+        ),
+        Strategy(
+            "confluence",
+            "1",
+            "Strategy-Experiments",
+            "A stock that several independent long setups pick on the same day is a better trade.",
+            "markets where trends and catalysts line up",
+            "when the setups share the same blind spot (they all read prices)",
+            _confluence_entry,
+            _confluence_exit,
+            {"min_agree": 2},
+            stop_atr=2.5,
+            max_hold=30,
+            needs=("earnings",),
+        ),
+        Strategy(
+            "short_breakdown",
+            "1",
+            "Short-Side",
+            "A break below the 55-day low on heavy volume in a downtrend keeps falling.",
+            "bear markets and weak sectors",
+            "short squeezes and sharp rebounds",
+            _short_breakdown_entry,
+            _short_breakdown_exit,
+            {"min_rvol": 1.5},
+            stop_atr=2.0,
+            max_hold=30,
+            side="short",
+        ),
+        Strategy(
+            "short_trend",
+            "1",
+            "Short-Side",
+            "A cross back below the 50-day average inside a long-term downtrend starts a new leg down.",
+            "falling markets",
+            "choppy markets and V-shaped recoveries",
+            _short_trend_entry,
+            _short_exit,
+            {},
+            stop_atr=2.5,
+            max_hold=60,
+            side="short",
+        ),
+        Strategy(
+            "short_weak",
+            "1",
+            "Short-Side",
+            "The weakest 6-month performers keep lagging (momentum, short side).",
+            "broad selloffs",
+            "junk rallies where the weakest bounce hardest",
+            _short_weak_entry,
+            _short_exit,
+            {"bottom_pct": 0.1},
+            stop_atr=3.0,
+            max_hold=40,
+            side="short",
+        ),
+        Strategy(
+            "long_short_trend",
+            "1",
+            "Trend-Following",
+            "Buying new uptrend legs and shorting new downtrend legs works in any market.",
+            "trending markets, up or down",
+            "choppy, sideways markets",
+            _long_short_entry,
+            _long_short_exit,
+            {},
+            stop_atr=2.5,
+            max_hold=60,
+            side="both",
+        ),
     )
 }
 
@@ -311,6 +497,7 @@ class SimConfig:
     slippage_bps: float = 10.0  # per side, covers spread + impact for liquid names
     commission: float = 0.0  # Alpaca has no stock commission
     min_price: float = 5.0
+    borrow_pct_year: float = 1.0  # yearly fee on shorted value (easy-to-borrow large caps)
 
 
 @dataclass
@@ -445,6 +632,7 @@ def _context(
     prev_day: pd.Timestamp | None,
     strat: Strategy,
     earnings: dict[str, set[str]],
+    sue: dict[str, dict[str, float]] | None = None,
 ) -> Ctx:
     fp = fast_panel(panel)
     if day not in fp.ranks:
@@ -475,6 +663,7 @@ def _context(
     ctx["earnings_yesterday"] = (
         earnings.get(str(prev_day.date()), set()) if prev_day is not None else set()
     )
+    ctx["sue_yesterday"] = (sue or {}).get(str(prev_day.date()), {}) if prev_day is not None else {}
     return ctx
 
 
@@ -486,6 +675,7 @@ def simulate(
     cfg: SimConfig = SimConfig(),
     earnings: dict[str, set[str]] | None = None,
     bench_symbol: str = universe.BENCHMARK,
+    sue: dict[str, dict[str, float]] | None = None,
 ) -> Result:
     """Run one strategy over [start, end] (trading days of the benchmark)."""
     earnings = earnings or {}
@@ -497,20 +687,39 @@ def simulate(
     slip = cfg.slippage_bps / 10_000
     cash = cfg.capital
     positions: dict[str, dict] = {}
-    pending_entries: list[tuple[str, float]] = []  # (symbol, atr at signal)
+    pending_entries: list[tuple[str, float, str]] = []  # (symbol, atr at signal, side)
     pending_exits: dict[str, str] = {}
     trades: list[dict] = []
     equity, exposure, turnover = [], [], 0.0
     notes: list[str] = []
     last_close: dict[str, float] = {}
 
+    def value(p: dict, price: float) -> float:
+        """What a position is worth: shares x price for a long; for a short, the cash set
+        aside at entry plus its profit (entry - price) per share."""
+        if p["side"] == "short":
+            return p["qty"] * (2 * p["entry"] - price)
+        return p["qty"] * price
+
     def close_pos(sym: str, px: float, day, reason: str) -> None:
         nonlocal cash, turnover
         pos = positions.pop(sym)
-        fill = px * (1 - slip)
-        proceeds = pos["qty"] * fill - cfg.commission
-        cost = pos["qty"] * px * slip + pos["entry_cost"] + cfg.commission
-        cash += proceeds
+        if pos["side"] == "short":  # buy back above the price (slippage), pay the borrow fee
+            fill = px * (1 + slip)
+            borrow = pos["qty"] * pos["entry"] * cfg.borrow_pct_year / 100 * pos["held"] / 252
+            pnl = pos["qty"] * (pos["entry"] - fill) - borrow - cfg.commission
+            cost = pos["qty"] * px * slip + pos["entry_cost"] + borrow + cfg.commission
+            cash += pos["qty"] * pos["entry"] + pnl
+            mfe = (1 - pos["low"] / pos["entry"]) * 100
+            mae = (1 - pos["high"] / pos["entry"]) * 100
+        else:
+            fill = px * (1 - slip)
+            proceeds = pos["qty"] * fill - cfg.commission
+            cost = pos["qty"] * px * slip + pos["entry_cost"] + cfg.commission
+            pnl = proceeds - pos["qty"] * pos["entry"] - cfg.commission
+            cash += proceeds
+            mfe = (pos["high"] / pos["entry"] - 1) * 100
+            mae = (pos["low"] / pos["entry"] - 1) * 100
         turnover += pos["qty"] * fill
         trades.append(
             {
@@ -520,12 +729,13 @@ def simulate(
                 "exit_day": str(day.date()),
                 "exit_price": round(fill, 4),
                 "qty": pos["qty"],
-                "pnl": round(proceeds - pos["qty"] * pos["entry"] - cfg.commission, 2),
+                "pnl": round(pnl, 2),
+                "side": pos["side"],
                 "costs": round(cost, 2),
                 "hold_days": pos["held"],
                 "reason": reason,
-                "mfe_pct": round((pos["high"] / pos["entry"] - 1) * 100, 2),
-                "mae_pct": round((pos["low"] / pos["entry"] - 1) * 100, 2),
+                "mfe_pct": round(mfe, 2),
+                "mae_pct": round(mae, 2),
                 "stop": round(pos["stop"], 4),
             }
         )
@@ -540,18 +750,24 @@ def simulate(
             if sym in positions and o is not None:
                 close_pos(sym, float(o), day, reason)
                 del pending_exits[sym]
-        eq_open = cash + sum(p["qty"] * last_close.get(s, p["entry"]) for s, p in positions.items())
-        for sym, atr in pending_entries:
+        eq_open = cash + sum(value(p, last_close.get(s, p["entry"])) for s, p in positions.items())
+        for sym, atr, side in pending_entries:
             o = fp.value(sym, day, "open")
             if sym in positions or o is None or len(positions) >= cfg.max_positions:
                 continue
-            px = float(o) * (1 + slip)
-            stop = px - strat.stop_atr * atr
-            if stop <= 0 or px < cfg.min_price:
+            if side == "short":  # sell below the price; the stop sits above
+                px = float(o) * (1 - slip)
+                stop = px + strat.stop_atr * atr
+                risk_per_share = stop - px
+            else:
+                px = float(o) * (1 + slip)
+                stop = px - strat.stop_atr * atr
+                risk_per_share = px - stop
+            if stop <= 0 or px < cfg.min_price or risk_per_share <= 0:
                 continue
             qty = math.floor(
                 min(
-                    eq_open * cfg.risk_pct / 100 / (px - stop),
+                    eq_open * cfg.risk_pct / 100 / risk_per_share,
                     eq_open * cfg.max_position_pct / 100 / px,
                     (cash - cfg.commission) / px,
                 )
@@ -568,8 +784,15 @@ def simulate(
                 "held": 0,
                 "high": px,
                 "low": px,
-                "target": px + strat.target_r * (px - stop) if strat.target_r else None,
-                "entry_cost": qty * px * slip / (1 + slip),
+                "target": (
+                    (px - strat.target_r * risk_per_share)
+                    if side == "short"
+                    else (px + strat.target_r * risk_per_share)
+                )
+                if strat.target_r
+                else None,
+                "entry_cost": qty * px * slip / ((1 - slip) if side == "short" else (1 + slip)),
+                "side": side,
             }
         pending_entries = []
         # 2) during the day: stops (gaps fill at the open) and targets; stop wins ties
@@ -580,7 +803,14 @@ def simulate(
                 continue
             o, h, lo = float(r.open), float(r.high), float(r.low)
             pos["high"], pos["low"] = max(pos["high"], h), min(pos["low"], lo)
-            if o <= pos["stop"]:
+            if pos["side"] == "short":
+                if o >= pos["stop"]:
+                    close_pos(sym, o, day, "stop (gap)")
+                elif h >= pos["stop"]:
+                    close_pos(sym, pos["stop"], day, "stop")
+                elif pos["target"] and lo <= pos["target"]:
+                    close_pos(sym, min(o, pos["target"]), day, "target")
+            elif o <= pos["stop"]:
                 close_pos(sym, o, day, "stop (gap)")
             elif lo <= pos["stop"]:
                 close_pos(sym, pos["stop"], day, "stop")
@@ -593,7 +823,7 @@ def simulate(
             if r is not None:
                 rows[sym] = r
                 last_close[sym] = float(r.close)
-        ctx = _context(panel, day, prev_day, strat, earnings)
+        ctx = _context(panel, day, prev_day, strat, earnings, sue)
         for sym, pos in positions.items():
             pos["held"] += 1
             r = rows.get(sym)
@@ -613,15 +843,18 @@ def simulate(
             if not _ok(r.atr14) or r.close < cfg.min_price:
                 continue
             score = strat.entry(r, ctx, strat.params)
+            side = "short" if strat.side == "short" else "long"
+            if isinstance(score, tuple):  # "both" strategies say which side
+                score, side = score
             if score is not None and _ok(score):
-                cands.append((score, sym, float(r.atr14)))
+                cands.append((score, sym, float(r.atr14), side))
         cands.sort(reverse=True)
         room = cfg.max_positions - len(positions) + len(pending_exits)
-        pending_entries = [(s, a) for _, s, a in cands[: max(0, room)]]
-        mv = sum(p["qty"] * last_close.get(s, p["entry"]) for s, p in positions.items())
-        eq = cash + mv
+        pending_entries = [(s, a, sd) for _, s, a, sd in cands[: max(0, room)]]
+        eq = cash + sum(value(p, last_close.get(s, p["entry"])) for s, p in positions.items())
+        gross = sum(p["qty"] * last_close.get(s, p["entry"]) for s, p in positions.items())
         equity.append(round(eq, 2))
-        exposure.append(mv / eq if eq > 0 else 0.0)
+        exposure.append(gross / eq if eq > 0 else 0.0)
         bc = float(bench.at[day, "close"])
         if bench_qty is None:
             bench_qty = cfg.capital / (float(bench.at[day, "open"]) * (1 + slip))
@@ -676,5 +909,29 @@ RULES: dict[str, dict[str, str]] = {
     "pead": {
         "entry": "day after an SEC earnings filing (8-K 2.02): gap up 4%+, 2x volume, closes above its open",
         "exit": "stop 2x ATR or 20 days",
+    },
+    "earnings_surprise": {
+        "entry": "day after a 10-Q/10-K: diluted EPS change vs a year earlier is 2+ standard deviations from usual (SUE); BUY if above the 50-day average, SHORT if SUE is -2 or worse and below it",
+        "exit": "stop 2.5x ATR or 40 days",
+    },
+    "confluence": {
+        "entry": "at least 2 of the long strategies (momentum, trend, breakout, pullback, mean reversion, relative strength, PEAD) fire on the same stock the same day",
+        "exit": "close below the 50-day average, stop 2.5x ATR, or 30 days",
+    },
+    "short_breakdown": {
+        "entry": "SHORT: close below the prior 55-day low on 1.5x+ volume, below the 200-day average",
+        "exit": "close back above the 20-day average, stop 2x ATR above entry, or 30 days",
+    },
+    "short_trend": {
+        "entry": "SHORT: close crosses below the 50-day average while the 50-day is below the 200-day",
+        "exit": "close back above the 50-day average, stop 2.5x ATR above entry, or 60 days",
+    },
+    "short_weak": {
+        "entry": "SHORT: 6-month return in the bottom 10% of universe stocks, close below the 50-day average",
+        "exit": "close back above the 50-day average, stop 3x ATR above entry, or 40 days",
+    },
+    "long_short_trend": {
+        "entry": "BUY when trend_following fires; SHORT when short_trend fires",
+        "exit": "each side's own 50-day exit, stop 2.5x ATR, or 60 days",
     },
 }

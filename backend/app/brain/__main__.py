@@ -33,6 +33,7 @@ from app.brain import (
     research,
     retrieval,
     scanner,
+    sec,
     swing,
     universe,
     validation,
@@ -133,9 +134,16 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 2
             earnings = swing.earnings_days(conn)
+            sue = (
+                sec.sue_events(conn)
+                if any("sue" in swing.STRATEGIES[n].needs for n in names)
+                else None
+            )
             results = []
             for n in names:
-                res = validation.evaluate(conn, panel, swing.STRATEGIES[n], earnings=earnings)
+                res = validation.evaluate(
+                    conn, panel, swing.STRATEGIES[n], earnings=earnings, sue=sue
+                )
                 results.append(res)
                 t = (res.get("splits") or {}).get("test") or {}
                 print(

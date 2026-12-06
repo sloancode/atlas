@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -318,7 +318,22 @@ CREATE TABLE IF NOT EXISTS insider_trades (
 CREATE INDEX IF NOT EXISTS insider_ticker ON insider_trades(ticker, trade_date);
 """
 
-MIGRATIONS = {1: SCHEMA, 2: SCHEMA_V2}
+# Schema v3: FINRA short interest (twice-monthly market data, re-downloadable, replaceable).
+SCHEMA_V3 = """
+CREATE TABLE IF NOT EXISTS short_interest (
+    symbol TEXT NOT NULL,
+    settlement_date TEXT NOT NULL,
+    short_shares REAL NOT NULL,
+    previous_short_shares REAL,
+    avg_daily_volume REAL,
+    days_to_cover REAL,
+    source_url TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (symbol, settlement_date)
+);
+"""
+
+MIGRATIONS = {1: SCHEMA, 2: SCHEMA_V2, 3: SCHEMA_V3}
 
 
 class BrainDBError(RuntimeError):

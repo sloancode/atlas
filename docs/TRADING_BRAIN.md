@@ -51,7 +51,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v1)
+## Database tables (schema v3)
 
 | Table | Holds |
 |---|---|
@@ -270,7 +270,24 @@ its facts (with numbers and dates), its interpretation, its warnings, and the da
 **Strategies** (each documents its hypothesis, when it may work or fail, and its rules):
 momentum, trend_following, breakout, pullback, mean_reversion, relative_strength,
 sector_rotation (sector ETFs, monthly), pead (post-earnings drift, using SEC 8-K 2.02 filing
-days). Long only. 1% of equity at risk to the stop, at most 15% per position, 8 positions.
+days), plus:
+- **earnings_surprise** (both sides): the day after a 10-Q/10-K, a diluted-EPS change vs a
+  year earlier that is 2+ standard deviations from its usual size (SUE, from SEC numbers
+  filed by that day). Buy if the price is above its 50-day average, short a big miss below
+  it. Needs the `facts` step for the companies.
+- **confluence**: buys when 2+ of the long strategies fire on the same stock the same day.
+- **short_breakdown, short_trend, short_weak**: short-side mirrors of breakout, trend and
+  momentum, so the backtest can make money in falling markets.
+- **long_short_trend** (both sides): trend_following buys plus short_trend shorts.
+
+1% of equity at risk to the stop, at most 15% per position, 8 positions. Shorts set aside
+cash equal to the sale, pay a 1%/year borrow fee, and their stop sits above the entry (a
+gap up fills at the open). The daily scanner and research stay long-only: short strategies
+are backtested, not yet turned into ideas.
+
+**FINRA short interest** (`short_interest` ingest step, no key): twice-monthly short
+positions per stock from FINRA's public files, shown in research reports (days to cover;
+8+ is flagged as heavily shorted). Only data published by a day is used for that day.
 
 **Honesty rules in the simulator:** indicators use only past data; signals at a close are
 filled at the next open plus slippage (10 bps a side by default); a stop the price gaps

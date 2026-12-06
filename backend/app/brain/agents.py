@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from app.brain import macro, market_data, memory, retrieval, risk, sec, universe
+from app.brain import macro, market_data, memory, retrieval, risk, sec, short_interest, universe
 from app.brain.db import iso, utcnow
 from app.services.market.indicators import rsi, swing_levels
 from app.services.trading import regime as bot_regime
@@ -355,7 +355,19 @@ def stock_analyst(conn: sqlite3.Connection, ticker: str, day: str, price: float 
             cons.append(f"high debt (debt/equity {de:.1f})")
     if cash:
         rep.metrics["cash"] = _r(cash["value"], 0)
-    eps_ttm = sec.ttm(q("EarningsPerShareDiluted"))
+    eps_rows = q("EarningsPerShareDiluted")
+    eps_ttm = sec.ttm(eps_rows)
+    sue = sec.surprise(eps_rows) if eps_rows else None
+    if sue is not None:
+        rep.metrics["eps_surprise_sue"] = _r(sue)
+        rep.findings.append(
+            f"Earnings surprise (SUE) for the quarter ending {eps_rows[0]['period_end']}: "
+            f"{sue:+.1f} (EPS change vs a year earlier, in units of its usual variation)"
+        )
+        if sue >= 2:
+            pros.append(f"big positive earnings surprise (SUE {sue:+.1f})")
+        elif sue <= -2:
+            cons.append(f"big negative earnings surprise (SUE {sue:+.1f})")
     if price and eps_ttm and eps_ttm > 0:
         pe = price / eps_ttm
         rep.metrics["pe_ttm"] = _r(pe, 1)
@@ -364,6 +376,26 @@ def stock_analyst(conn: sqlite3.Connection, ticker: str, day: str, price: float 
             cons.append(f"expensive (P/E {pe:.0f})")
     elif price and eps_ttm is not None and eps_ttm <= 0:
         cons.append("losing money (negative EPS)")
+    si = short_interest.latest_for(conn, ticker, day)
+    if si:
+        rep.data_used.append(f"finra_short_interest:{ticker}")
+        rep.metrics["short_shares"] = _r(si["short_shares"], 0)
+        rep.metrics["days_to_cover"] = _r(si["days_to_cover"])
+        chg = (
+            si["short_shares"] / si["previous_short_shares"] - 1
+            if si.get("previous_short_shares")
+            else None
+        )
+        rep.findings.append(
+            f"Short interest {si['short_shares'] / 1e6:.1f}M shares as of {si['settlement_date']}"
+            + (f", {si['days_to_cover']:.1f} days to cover" if si.get("days_to_cover") else "")
+            + (f", {chg * 100:+.0f}% vs the previous report" if chg is not None else "")
+        )
+        if (si.get("days_to_cover") or 0) >= 8:
+            rep.warnings.append(
+                "Heavily shorted (8+ days to cover): many traders bet against it, and a squeeze"
+                " can make it jump"
+            )
     rep.metrics["thesis"] = pros or ["no clear fundamental strength in the stored numbers"]
     rep.metrics["opposing_thesis"] = cons or ["no clear fundamental weakness in the stored numbers"]
     rep.interpretation.append("For: " + "; ".join(rep.metrics["thesis"]))
