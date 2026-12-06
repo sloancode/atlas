@@ -28,6 +28,7 @@ from app.brain import (
     db,
     evaluate,
     journal,
+    llm,
     notes,
     pipeline,
     research,
@@ -61,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
             "replay",
             "readiness",
             "truth",
+            "claude",
         ],
     )
     p.add_argument(
@@ -76,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--steps", help="ingest only: comma-separated steps")
     p.add_argument(
         "--strategy", help="backtest: one strategy (default all); research: strategy to check"
+    )
+    p.add_argument(
+        "--check", action="store_true", help="claude: one tiny paid call to prove the key works"
     )
     args = p.parse_args(argv)
     try:
@@ -300,6 +305,18 @@ def main(argv: list[str] | None = None) -> int:
             if cfg.vault_dir is not None:
                 print(f"note: {truth.write_dashboard(cfg.vault_dir, rep)}")
             return 0
+        if args.command == "claude":
+            if args.check:
+                r = llm.check(conn)
+                print(
+                    f"check: {'OK' if r.ok else 'FAILED'} ({r.status}) with {r.model}, "
+                    f"cost ${r.cost_usd:.5f}" + (f": {r.reason}" if r.reason else "")
+                )
+            st = llm.status(conn)
+            print(json.dumps(st, indent=2, default=str))
+            if cfg.vault_dir is not None:
+                print(f"note: {llm.write_note(cfg.vault_dir, st)}")
+            return 0 if not args.check or r.ok else 1
         if args.command == "readiness":
             out = evaluate.readiness(conn)
             for r in out["gates"]:

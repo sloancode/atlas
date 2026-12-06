@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -38,6 +38,7 @@ APPEND_ONLY = (
     "insider_trades",
     "forecasts",
     "forecast_outcomes",
+    "llm_calls",
 )
 
 SCHEMA = """
@@ -377,7 +378,30 @@ CREATE TABLE IF NOT EXISTS forecast_outcomes (
 CREATE INDEX IF NOT EXISTS forecast_outcomes_f ON forecast_outcomes(forecast_id);
 """
 
-MIGRATIONS = {1: SCHEMA, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4}
+SCHEMA_V5 = """
+-- Every research-side Claude attempt, including refused ones (caps, no key) and cache hits.
+CREATE TABLE IF NOT EXISTS llm_calls (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    task TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reached_api INTEGER NOT NULL CHECK (reached_api IN (0, 1)),
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    request_key TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS llm_calls_at ON llm_calls(at);
+"""
+
+MIGRATIONS = {1: SCHEMA, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4, 5: SCHEMA_V5}
 
 
 class BrainDBError(RuntimeError):

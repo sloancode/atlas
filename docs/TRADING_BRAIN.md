@@ -29,6 +29,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 10. Replay evaluation | done |
 | 11. Paper-trading readiness gates | done (real paper orders not built: owner decision) |
 | 2-B. Performance truth engine (forecasts from research, scan and the live bot, scored at 1/5/20/60 days) | done |
+| 2-H core. Research-side Claude layer (caps, cache, cost log); no agent uses it yet | done |
 
 ## Operating modes (`ATLAS_BRAIN_MODE`)
 
@@ -52,7 +53,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v4)
+## Database tables (schema v5)
 
 | Table | Holds |
 |---|---|
@@ -65,6 +66,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `records_fts` | keyword search index (BM25) |
 | `predictions`, `prediction_outcomes` | measurable forecasts with a fixed horizon, and their scores |
 | `forecasts`, `forecast_outcomes` | truth engine: one row per idea and horizon (1/5/20/60 days), and its score |
+| `llm_calls` | every research-side Claude attempt: agent, task, model, prompt version, tokens, cost, status |
 | `proposals`, `trade_events`, `risk_checks` | trade theses (also rejected ones), simulated trade life, risk verdicts |
 | `strategy_versions`, `backtests` | every strategy version and every test run with its full config |
 | `activity_log`, `api_usage` | what each part did, and how many calls each provider got |
@@ -89,6 +91,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain replay   # re-run research on past days, check the next 20 days
 .venv/bin/python -m app.brain readiness  # the gates before real paper orders are proposed
 .venv/bin/python -m app.brain truth    # score due forecasts, write the Intelligence dashboard
+.venv/bin/python -m app.brain claude   # research Claude spend and calls (--check: one tiny paid call)
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -290,6 +293,35 @@ against real prices. Forecasts and scores are append-only; a forecast is never e
   is labelled too small. Nothing is shown until a horizon has passed.
 - **Limits.** The older `predictions` table (2 per research idea) keeps running alongside it.
   Scan forecasts have no confidence or stop; live-bot forecasts have no expected move or stop.
+
+## Research-side Claude layer (phase 2-H core)
+
+`app/brain/llm.py`. The only way research code may call Claude. Separate from the live paper
+bot's analyst and its $20/month cap.
+
+- **Caps that can't be crossed.** Before each call it works out the most the call could cost
+  (whole prompt plus the full output allowance) and refuses if that would pass the daily cap
+  (`ATLAS_BRAIN_CLAUDE_DAILY_USD`, default $1) or the monthly cap
+  (`ATLAS_BRAIN_CLAUDE_MONTHLY_USD`, default $10; 0 turns it off). Days and months are Eastern.
+  At most `ATLAS_BRAIN_CLAUDE_MAX_CALLS` (default 300) calls a day, so no loop can run away.
+- **Model by task.** `quick` = Haiku 5.5 (labels, short classifications), `review` = Sonnet 5.5
+  (critique, rebuttal), `deep` = Sonnet 5.5 with more room. Override with
+  `ATLAS_BRAIN_CLAUDE_QUICK_MODEL` / `ATLAS_BRAIN_CLAUDE_REVIEW_MODEL`.
+- **Cache.** The same model, instructions and data within 7 days is answered from the database
+  for free. Failed answers are never cached.
+- **Failures never stop the run.** No key, caps, rate limits (the SDK retries twice with
+  backoff), timeouts, refusals, cut-off or non-JSON answers all come back as a result with a
+  reason, and the caller uses its rules. A refused key, or 3 failed calls in one run, pauses
+  Claude for the rest of that run.
+- **Logged.** Every attempt (also refused and cached ones) goes into `llm_calls`; calls that
+  reached the API are also in `api_usage` with their cost. `ATLAS_BRAIN_CLAUDE=off` turns the
+  research side off even with a key.
+- **Untrusted text.** Data is sent inside `<data>` tags, and the instructions say it is never
+  to be followed and nothing may be invented.
+- **Report.** `claude` prints spend and calls by agent and writes
+  `09-Dashboards/Claude usage.md` (also refreshed by the daily run). `claude --check` makes one
+  tiny Haiku call (well under $0.001) to prove the key works.
+- **Limit.** No research agent uses it yet; the adversarial reviewer (phase 2-C) is the first.
 
 ## Swing backtester and validation (phase 7)
 
