@@ -139,6 +139,7 @@ written to the activity log and the report, and the other steps still run.
 | rss | Yahoo and Google headlines for the universe's stocks, 1 request a second | memory records; a headline already stored from another outlet becomes extra coverage |
 | macro | FRED public CSVs: 10y and 2y yields, curve, fed funds, CPI, unemployment, payrolls, dollar, high-yield spread, VIX, oil. If FRED doesn't deliver (it times out from some cloud servers), yields and the curve come from the US Treasury's daily yield-curve CSV and VIX from Cboe's VIX history CSV, the publishers FRED copies them from | `macro_series` |
 | filings | SEC 8-K / 10-Q / 10-K of the last 30 days (8-K item 2.02 = earnings release) and Form 4 insider trades | memory records (evidence `verified`), `insider_trades` |
+| earnings_history | one time, only with `--steps earnings_history`: past earnings releases (8-K item 2.02) for the last 10 years from each company's full SEC filing list, so the PEAD strategy can be backtested | memory records (evidence `verified`) |
 | facts | SEC XBRL company facts (revenue, profits, EPS, cash flow, capex, cash, debt, equity, shares), cached a week | `fundamentals`, with each value's filing date |
 
 - **Point in time:** `market_data.bars(until=day)` never returns later days;

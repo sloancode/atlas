@@ -586,3 +586,91 @@ def test_macro_skips_fallback_when_fred_works(conn):
         conn, fetcher(conn, "fred"), ("DGS10",), now=NOW, treasury=fetcher(conn, "treasury")
     )
     assert "fallback" not in out and tr.call_count == 0
+
+
+def _cols(rows):
+    keys = ("accessionNumber", "filingDate", "form", "primaryDocument", "items", "reportDate")
+    return {k: [r.get(k, "") for r in rows] for k in keys}
+
+
+@respx.mock
+def test_earnings_history_backfill_reads_older_pages_and_keeps_only_earnings(monkeypatch, conn):
+    monkeypatch.setenv("ATLAS_BRAIN_SEC_USER_AGENT", "Test Person test@example.com")
+    respx.get(sec.TICKERS_URL).respond(json={"0": {"cik_str": 320193, "ticker": "AAPL"}})
+    recent = [
+        {
+            "accessionNumber": "0001-26-000001",
+            "filingDate": "2026-10-30",
+            "form": "8-K",
+            "primaryDocument": "a.htm",
+            "items": "2.02,9.01",
+        },
+        {
+            "accessionNumber": "0001-26-000002",
+            "filingDate": "2026-09-01",
+            "form": "8-K",
+            "primaryDocument": "b.htm",
+            "items": "5.02",
+        },
+        {
+            "accessionNumber": "0001-26-000003",
+            "filingDate": "2026-08-01",
+            "form": "4",
+            "primaryDocument": "c.xml",
+        },
+    ]
+    older = [
+        {
+            "accessionNumber": "0001-19-000009",
+            "filingDate": "2019-01-29",
+            "form": "8-K",
+            "primaryDocument": "d.htm",
+            "items": "2.02",
+        },
+        {
+            "accessionNumber": "0001-10-000001",
+            "filingDate": "2010-01-25",
+            "form": "8-K",
+            "primaryDocument": "e.htm",
+            "items": "2.02",
+        },  # older than 10 years: skipped
+    ]
+    sub = {
+        "filings": {
+            "recent": _cols(recent),
+            "files": [
+                {
+                    "name": "CIK0000320193-submissions-001.json",
+                    "filingFrom": "2008-01-01",
+                    "filingTo": "2019-12-31",
+                },
+                {
+                    "name": "CIK0000320193-submissions-002.json",
+                    "filingFrom": "2001-01-01",
+                    "filingTo": "2007-12-31",
+                },  # entirely too old: never downloaded
+            ],
+        }
+    }
+    respx.get(sec.SUBMISSIONS_URL.format(cik=320193)).respond(json=sub)
+    page1 = respx.get(
+        sec.SUBMISSIONS_PAGE.format(name="CIK0000320193-submissions-001.json")
+    ).respond(json=_cols(older))
+    page2 = respx.get(
+        sec.SUBMISSIONS_PAGE.format(name="CIK0000320193-submissions-002.json")
+    ).respond(json=_cols([]))
+    f = sec.fetcher(conn, sleep=lambda s: None, now=lambda: NOW)
+    out = sec.backfill_earnings(conn, f, ["AAPL"], now=NOW)
+    assert out == {"earnings_added": 2, "companies": 1, "errors": []}
+    assert page1.call_count == 1 and page2.call_count == 0
+    days = sorted(
+        r[0][:10]
+        for r in conn.execute("SELECT published_at FROM records WHERE event_type = 'earnings'")
+    )
+    assert days == ["2019-01-29", "2026-10-30"]
+    assert sec.backfill_earnings(conn, f, ["AAPL"], now=NOW)["earnings_added"] == 0
+
+
+def test_earnings_history_is_a_one_time_step(conn):
+    assert "earnings_history" not in pipeline.STEPS
+    assert "earnings_history" in pipeline.ONE_TIME_STEPS

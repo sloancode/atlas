@@ -33,6 +33,7 @@ from app.brain.fetch import Fetcher, FetchError
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
+SUBMISSIONS_PAGE = "https://data.sec.gov/submissions/{name}"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}"
 FILING_INDEX = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/"
 
@@ -254,7 +255,8 @@ def latest_instant(
 
 
 def recent_filings(sub: dict) -> list[dict[str, Any]]:
-    rec = ((sub.get("filings") or {}).get("recent")) or {}
+    """Rows of a submissions file: its "recent" block, or a whole older page (same columns)."""
+    rec = ((sub.get("filings") or {}).get("recent")) or sub
     keys = ("accessionNumber", "filingDate", "form", "primaryDocument", "items", "reportDate")
     cols = [rec.get(k) or [] for k in keys]
     n = min(len(c) for c in cols[:4]) if all(cols[:4]) else 0
@@ -297,6 +299,53 @@ def update_filings(
             elif fl["form"] == "4":
                 insider_rows += _form4(conn, f, t, cik, fl, acc, now, errors)
     return {"new_records": new_records, "insider_rows": insider_rows, "errors": errors[:20]}
+
+
+def backfill_earnings(
+    conn: sqlite3.Connection,
+    f: Fetcher,
+    tickers: Iterable[str],
+    years: int = 10,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """One-time: past earnings releases (8-K item 2.02) for the last `years`, from each
+    company's full SEC filing list (the "recent" block plus older pages). Only earnings
+    8-Ks are stored; a filing already stored is skipped. Safe to run again."""
+    now = now or utcnow()
+    register_source(conn)
+    cmap = ticker_map(f)
+    since = (now - timedelta(days=365 * years)).date().isoformat()
+    added, companies, errors = 0, 0, []
+    for t in tickers:
+        cik = cmap.get(t.upper())
+        if not cik:
+            continue
+        try:
+            sub = json.loads(f.text(SUBMISSIONS_URL.format(cik=cik), ttl=12 * 3600))
+            rows = recent_filings(sub)
+            for page in (sub.get("filings") or {}).get("files") or []:
+                if str(page.get("filingTo", "9999")) < since or not page.get("name"):
+                    continue
+                older = json.loads(
+                    f.text(SUBMISSIONS_PAGE.format(name=page["name"]), ttl=30 * 86400)
+                )
+                rows += recent_filings(older)
+        except (FetchError, ValueError) as exc:
+            errors.append(f"{t}: {exc}")
+            if "not responding" in str(exc):
+                break
+            continue
+        companies += 1
+        for fl in rows:
+            if (
+                fl["form"] == "8-K"
+                and fl["filingDate"] >= since
+                and "2.02" in str(fl.get("items") or "")
+            ):
+                added += _filing_record(
+                    conn, t, cik, fl, fl["accessionNumber"].replace("-", ""), now
+                )
+    return {"earnings_added": added, "companies": companies, "errors": errors[:20]}
 
 
 def _filing_record(conn, ticker: str, cik: int, fl: dict, acc: str, now: datetime) -> int:
