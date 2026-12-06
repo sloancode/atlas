@@ -1,0 +1,360 @@
+"""The Trading Brain's SQLite database: schema, append-only rules and backups.
+
+History is never rewritten. Every table that holds research, predictions, trade theses,
+outcomes or test results refuses UPDATE and DELETE (SQLite triggers). A correction is a new
+row that points at the row it supersedes; a stale record gets a new flag row. The only rows
+that may change are cache rows (`cache` table), which hold no research.
+
+All timestamps are stored as UTC ISO-8601 strings ("2026-12-06T17:30:00+00:00").
+"""
+
+from __future__ import annotations
+
+import gzip
+import shutil
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+# Tables whose rows may never be changed or deleted once written.
+APPEND_ONLY = (
+    "sources",
+    "records",
+    "record_sources",
+    "record_links",
+    "record_flags",
+    "predictions",
+    "prediction_outcomes",
+    "proposals",
+    "trade_events",
+    "risk_checks",
+    "strategy_versions",
+    "backtests",
+    "activity_log",
+    "api_usage",
+)
+
+SCHEMA = """
+-- Where information came from. reliability: 0..1, set by hand or by the source evaluator.
+CREATE TABLE IF NOT EXISTS sources (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,  -- market_data | news | filing | macro | breadth | derived | human
+    url TEXT,
+    reliability REAL NOT NULL DEFAULT 0.5 CHECK (reliability BETWEEN 0 AND 1),
+    created_at TEXT NOT NULL
+);
+
+-- One memory record = one versioned fact, finding, summary or hypothesis.
+-- root_id groups all versions; version 1 has supersedes NULL.
+CREATE TABLE IF NOT EXISTS records (
+    id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version >= 1),
+    supersedes TEXT REFERENCES records(id),
+    created_at TEXT NOT NULL,
+    category TEXT NOT NULL,          -- news | filing | research | regime | lesson | note | ...
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    ticker TEXT,                     -- or NULL for market-wide records
+    market TEXT,                     -- us_equities | macro | crypto | ...
+    sector TEXT,
+    event_type TEXT,                 -- earnings | guidance | m&a | fed | cpi | ...
+    strategy TEXT,
+    regime TEXT,
+    source_id TEXT REFERENCES sources(id),
+    source_url TEXT,
+    published_at TEXT,               -- when the source published it (NULL if unknown)
+    retrieved_at TEXT NOT NULL,      -- when the bot read it
+    evidence TEXT NOT NULL CHECK (evidence IN ('verified','reported','derived','hypothesis')),
+    confidence REAL CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 1),
+    story_key TEXT,                  -- same underlying story -> same key (dedupe)
+    tags TEXT NOT NULL DEFAULT '[]', -- JSON list
+    meta TEXT NOT NULL DEFAULT '{}', -- JSON object
+    UNIQUE (root_id, version)
+);
+CREATE INDEX IF NOT EXISTS records_ticker ON records(ticker, published_at);
+CREATE INDEX IF NOT EXISTS records_category ON records(category, created_at);
+CREATE INDEX IF NOT EXISTS records_story ON records(story_key);
+CREATE INDEX IF NOT EXISTS records_root ON records(root_id, version);
+
+-- Extra outlets that covered the same story. They are NOT extra evidence.
+CREATE TABLE IF NOT EXISTS record_sources (
+    id INTEGER PRIMARY KEY,
+    record_id TEXT NOT NULL REFERENCES records(id),
+    source_id TEXT REFERENCES sources(id),
+    url TEXT,
+    published_at TEXT,
+    retrieved_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS record_links (
+    id INTEGER PRIMARY KEY,
+    from_id TEXT NOT NULL REFERENCES records(id),
+    to_id TEXT NOT NULL REFERENCES records(id),
+    relation TEXT NOT NULL,          -- related | supports | contradicts | derived_from | ...
+    created_at TEXT NOT NULL
+);
+
+-- Flags are added, never removed: outdated | disputed | duplicate | cleared
+CREATE TABLE IF NOT EXISTS record_flags (
+    id INTEGER PRIMARY KEY,
+    record_id TEXT NOT NULL REFERENCES records(id),
+    flag TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- Latest version of every record, with when the first version was written.
+CREATE VIEW IF NOT EXISTS current_records AS
+SELECT r.*,
+       (SELECT MIN(created_at) FROM records f WHERE f.root_id = r.root_id) AS first_created_at,
+       r.created_at AS last_updated_at
+FROM records r
+WHERE r.version = (SELECT MAX(version) FROM records v WHERE v.root_id = r.root_id);
+
+-- Keyword search (BM25). Filled by trigger; records never change, so insert is enough.
+CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
+    title, body, tags, content='records', content_rowid='rowid'
+);
+CREATE TRIGGER IF NOT EXISTS records_fts_insert AFTER INSERT ON records BEGIN
+    INSERT INTO records_fts(rowid, title, body, tags)
+    VALUES (new.rowid, new.title, new.body, new.tags);
+END;
+
+-- A prediction: a measurable claim with a fixed horizon, written before the outcome.
+CREATE TABLE IF NOT EXISTS predictions (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    record_id TEXT REFERENCES records(id),
+    proposal_id TEXT REFERENCES proposals(id),
+    ticker TEXT,
+    statement TEXT NOT NULL,
+    metric TEXT NOT NULL,            -- e.g. return_pct, close_above, max_drawdown_pct
+    direction TEXT NOT NULL,         -- above | below
+    threshold REAL NOT NULL,
+    horizon_days INTEGER NOT NULL CHECK (horizon_days > 0),
+    due_at TEXT NOT NULL,
+    confidence REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+    reference_price REAL,
+    reference_at TEXT,
+    model_version TEXT NOT NULL,
+    data_timestamp TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS prediction_outcomes (
+    id INTEGER PRIMARY KEY,
+    prediction_id TEXT NOT NULL REFERENCES predictions(id),
+    scored_at TEXT NOT NULL,
+    actual REAL,
+    hit INTEGER CHECK (hit IN (0, 1)),  -- NULL = could not be scored (missing data)
+    note TEXT NOT NULL DEFAULT ''
+);
+
+-- A trade proposal (thesis), accepted or rejected, recorded before its outcome is known.
+CREATE TABLE IF NOT EXISTS proposals (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('long', 'short')),
+    strategy TEXT NOT NULL,
+    strategy_version TEXT,
+    regime TEXT,
+    price REAL NOT NULL,
+    price_at TEXT NOT NULL,
+    entry TEXT NOT NULL,             -- JSON: entry conditions
+    exit TEXT NOT NULL,              -- JSON: exit conditions
+    invalidation TEXT NOT NULL,
+    hold_days INTEGER,
+    confidence REAL CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 1),
+    evidence_for TEXT NOT NULL DEFAULT '[]',
+    evidence_against TEXT NOT NULL DEFAULT '[]',
+    catalysts TEXT NOT NULL DEFAULT '[]',
+    risks TEXT NOT NULL DEFAULT '[]',
+    comparisons TEXT NOT NULL DEFAULT '[]',
+    sources TEXT NOT NULL DEFAULT '[]',
+    verdict TEXT NOT NULL CHECK (verdict IN
+        ('strong_candidate','watchlist','insufficient_evidence','rejected')),
+    model_version TEXT NOT NULL,
+    data_timestamp TEXT NOT NULL
+);
+-- Simulated paper-trade life of a proposal: open, close, note. Never real orders.
+CREATE TABLE IF NOT EXISTS trade_events (
+    id INTEGER PRIMARY KEY,
+    proposal_id TEXT NOT NULL REFERENCES proposals(id),
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('open', 'close', 'note')),
+    price REAL,
+    qty REAL,
+    fees REAL,
+    slippage REAL,
+    detail TEXT NOT NULL DEFAULT '{}'  -- JSON: mfe, mae, thesis_valid, followed_plan, lesson
+);
+
+CREATE TABLE IF NOT EXISTS risk_checks (
+    id INTEGER PRIMARY KEY,
+    proposal_id TEXT NOT NULL REFERENCES proposals(id),
+    created_at TEXT NOT NULL,
+    passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    reasons TEXT NOT NULL DEFAULT '[]',
+    limits TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS strategy_versions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    hypothesis TEXT NOT NULL,
+    params TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL,            -- research | validated | rejected | approved
+    approved_by TEXT,                -- a person, for approved versions
+    UNIQUE (name, version)
+);
+
+CREATE TABLE IF NOT EXISTS backtests (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    strategy_version_id TEXT REFERENCES strategy_versions(id),
+    config TEXT NOT NULL,            -- JSON: full configuration, so the run can be repeated
+    data_start TEXT NOT NULL,
+    data_end TEXT NOT NULL,
+    split TEXT NOT NULL,             -- train | validation | test | walk_forward | full
+    metrics TEXT NOT NULL,           -- JSON
+    code_version TEXT,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS activity_log (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    level TEXT NOT NULL CHECK (level IN ('info', 'warning', 'error')),
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS api_usage (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    calls INTEGER NOT NULL DEFAULT 1,
+    ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+    cost_usd REAL NOT NULL DEFAULT 0
+);
+
+-- The only table rows may be replaced in: short-lived downloads (prices, feeds).
+CREATE TABLE IF NOT EXISTS cache (
+    key TEXT PRIMARY KEY,
+    fetched_at TEXT NOT NULL,
+    value TEXT NOT NULL
+);
+"""
+
+
+class BrainDBError(RuntimeError):
+    pass
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso(dt: datetime | None) -> str | None:
+    """UTC ISO text. Naive datetimes are refused: a time without a zone is ambiguous."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise BrainDBError("Timestamps must include a time zone.")
+    return dt.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _guards() -> str:
+    out = []
+    for t in APPEND_ONLY:
+        for op in ("UPDATE", "DELETE"):
+            out.append(
+                f"CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t} BEGIN "
+                f"SELECT RAISE(ABORT, '{t} is append-only: add a new version instead'); END;"
+            )
+    return "\n".join(out)
+
+
+def connect(path: Path | str) -> sqlite3.Connection:
+    """Open (and create or upgrade) the database."""
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        conn = sqlite3.connect(str(path), timeout=30)
+    except sqlite3.Error as exc:
+        raise BrainDBError(f"Cannot open the brain database: {exc}") from None
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    if str(path) != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL")
+    migrate(conn)
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    current = conn.execute("PRAGMA user_version").fetchone()[0]
+    if current > SCHEMA_VERSION:
+        raise BrainDBError(
+            f"Database schema v{current} is newer than this code (v{SCHEMA_VERSION}); update Atlas."
+        )
+    if current == SCHEMA_VERSION:
+        return
+    with conn:
+        conn.executescript(SCHEMA + _guards())
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def check(conn: sqlite3.Connection) -> list[str]:
+    """Problems found (empty = healthy): integrity, foreign keys, missing guards."""
+    problems = []
+    ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+    if ok != "ok":
+        problems.append(f"integrity check: {ok}")
+    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if bad:
+        problems.append(f"{len(bad)} rows point at missing rows")
+    triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    for t in APPEND_ONLY:
+        for op in ("update", "delete"):
+            if f"{t}_no_{op}" not in triggers:
+                problems.append(f"append-only guard missing: {t}_no_{op}")
+    return problems
+
+
+def counts(conn: sqlite3.Connection) -> dict[str, int]:
+    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in APPEND_ONLY}  # noqa: S608
+
+
+def backup(
+    conn: sqlite3.Connection, folder: Path, now: datetime | None = None, keep: int = 7
+) -> Path:
+    """Write a consistent gzipped copy to folder/brain-YYYYMMDD-HHMM.db.gz; keep the newest few."""
+    now = now or utcnow()
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = folder / f"brain-{now:%Y%m%d-%H%M}.db"
+    dest = sqlite3.connect(str(raw))
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    out = raw.with_suffix(".db.gz")
+    with raw.open("rb") as src, gzip.open(out, "wb") as gz:
+        shutil.copyfileobj(src, gz)
+    raw.unlink()
+    for old in sorted(folder.glob("brain-*.db.gz"))[:-keep] if keep > 0 else []:
+        old.unlink()
+    return out
+
+
+def restore(backup_file: Path, target: Path) -> None:
+    """Unpack a backup to `target` (which must not exist yet, so nothing is overwritten)."""
+    if target.exists():
+        raise BrainDBError(f"{target} already exists; move it away first.")
+    with gzip.open(backup_file, "rb") as gz, target.open("wb") as out:
+        shutil.copyfileobj(gz, out)
