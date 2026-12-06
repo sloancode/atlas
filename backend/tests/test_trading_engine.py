@@ -374,3 +374,32 @@ def test_market_open_run_scans_news_first_and_screens_movers(monkeypatch):
     assert [d["symbol"] for d in report["screened_out"]] == ["THIN"]
     assert report["news_scores"]["ACME"]["score"] == 2
     assert report["crypto_pairs"] == list(engine.DEFAULT.crypto_pairs)
+
+
+@respx.mock
+def test_no_crypto_entries_skips_discovery_but_keeps_held_and_prediction_coins():
+    assets = respx.get(f"{T}/v2/assets").respond(json=[])
+    route = respx.get(f"{D}/v1beta3/crypto/us/bars").respond(json={"bars": {}})
+    pairs, _, note = engine.crypto_universe(
+        engine.PaperBroker("PK", "S"), NOW, engine.LIVE, ["AVAXUSD", "PEPEUSD"]
+    )
+    assert not assets.called  # no asset list download
+    assert pairs[:2] == ("AVAX/USD", "PEPE/USD")  # held coins kept, so stops still work
+    assert set(engine.prediction_pairs()) <= set(pairs)
+    assert "SOL/USD" in route.calls[0].request.url.params["symbols"]
+    assert "held and prediction" in note
+
+
+@respx.mock
+def test_rate_limit_is_retried_then_reported():
+    waits = []
+    route = respx.get(f"{T}/v2/clock").mock(
+        side_effect=[httpx.Response(429), httpx.Response(200, json={"is_open": False})]
+    )
+    b = engine.PaperBroker("PK", "S", waits=(2.0, 5.0), sleep=waits.append)
+    assert b.get(T, "/v2/clock") == {"is_open": False}
+    assert route.call_count == 2 and waits == [2.0]
+    respx.get(f"{T}/v2/account").respond(429, headers={"retry-after": "60"})
+    with pytest.raises(engine.EngineError, match="429"):
+        b.get(T, "/v2/account")
+    assert waits == [2.0, 10.0, 10.0]  # capped at 10 s, then gives up
