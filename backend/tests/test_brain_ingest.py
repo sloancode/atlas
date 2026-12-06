@@ -79,6 +79,7 @@ def test_v1_database_is_upgraded_in_place(tmp_path):
             "llm_calls",
             "adversarial_reviews",
             "strategy_stages",
+            "record_quality",
         )
     )
     c.executescript(db.SCHEMA + db._guards(v1_tables))

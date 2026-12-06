@@ -33,6 +33,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 2-C. Independent adversarial reviewer + research rebuttal | done |
 | 2-D. Strategy promotion stages 1-6 with history | done |
 | 2-E. Hybrid memory: local meaning model, explained relevance, pre-research context | done |
+| 2-F. Research quality: claim types, verification, conflicts, freshness | done |
 
 ## Operating modes (`ATLAS_BRAIN_MODE`)
 
@@ -56,7 +57,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v8)
+## Database tables (schema v9)
 
 | Table | Holds |
 |---|---|
@@ -73,6 +74,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `adversarial_reviews` | each challenge of a proposed trade, the rebuttal, and the verdict before and after |
 | `strategy_stages` | strategy promotion history: one row per stage per assessment, plus owner approvals |
 | `record_embeddings` | meaning vectors for records (derived index, rebuildable; not history) |
+| `record_quality` | news labels: claim type, key claim, event date, verifiable, confirming filing, outlets, freshness |
 | `proposals`, `trade_events`, `risk_checks` | trade theses (also rejected ones), simulated trade life, risk verdicts |
 | `strategy_versions`, `backtests` | every strategy version and every test run with its full config |
 | `activity_log`, `api_usage` | what each part did, and how many calls each provider got |
@@ -102,6 +104,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain promote momentum --approve --by NAME  # owner approval, stage 6
 .venv/bin/python -m app.brain memory index  # embed new memory records (local model)
 .venv/bin/python -m app.brain memory NVDA   # what memory retrieves before researching NVDA, and why
+.venv/bin/python -m app.brain quality NVDA  # label NVDA's recent news; without a ticker: the 30-day report
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -416,6 +419,35 @@ exist yet; "failed" means it exists and falls short.
 The board is `04-Strategies/Promotion board.md` (also refreshed by the daily run): furthest
 stage per strategy, what's missing, and the last 90 days of decisions. A high return on its own
 never promotes anything.
+
+## Research quality (phase 2-F)
+
+`app/brain/quality.py`, run for each stock before it is researched (`research_and_record`).
+
+- **Labels.** Up to 15 unlabelled news stories from the research window get: claim type (fact,
+  opinion, rumor, analysis, unclear), the key claim, the event date if the text gives one, and
+  whether it can be verified. One Haiku call per stock through `llm.py` (at most
+  `ATLAS_BRAIN_QUALITY_MAX`, default 10 stocks a day, well under a cent each); otherwise keyword
+  rules, marked as such. Stored append-only in `record_quality`; the newest label per story is
+  used.
+- **Done by code, never by a model.** Primary-source confirmation: a company filing on the same
+  stock within 3 days. Freshness: retrieval lag (publication to retrieval), age on the research
+  day ("stale" after 3 days), and event date vs publication ("old event" when re-reported more
+  than 7 days later).
+- **Conflicts.** Factual contradictions Haiku finds become `contradicts` links between the two
+  records (opinions that differ are not conflicts).
+- **Independent confirmation.** Only filings and news reports count as evidence. Model output,
+  these labels and the system's own research (`derived`) never do; extra outlets for the same
+  story stay one piece of evidence.
+- **Used by the catalyst agent.** Opinions and rumors no longer move the headline tone; each
+  listed story shows its label ("[reported, rumor, unverifiable]", "confirmed by a filing");
+  warnings for mostly unverifiable news, stale or re-reported stories, and conflicting
+  reports. The adversarial reviewer sees all of it.
+- **Dashboard.** `09-Dashboards/Research quality.md`: claim types, filing-confirmed share,
+  unverifiable share, stale and re-reported share, conflicts, median retrieval lag, and per
+  source. Refreshed by the daily run and `quality`.
+- **Limits.** Source reliability scores are still fixed per source, not learned from outcomes;
+  only news for researched stocks is labelled.
 
 ## Swing backtester and validation (phase 7)
 

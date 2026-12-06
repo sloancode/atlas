@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -41,6 +41,7 @@ APPEND_ONLY = (
     "llm_calls",
     "adversarial_reviews",
     "strategy_stages",
+    "record_quality",
 )
 
 SCHEMA = """
@@ -458,6 +459,29 @@ CREATE TABLE IF NOT EXISTS record_embeddings (
 );
 """
 
+SCHEMA_V9 = """
+-- News quality labels: claim type, verifiability, primary-source confirmation, freshness.
+CREATE TABLE IF NOT EXISTS record_quality (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    record_id TEXT NOT NULL REFERENCES records(id),
+    ticker TEXT,
+    source TEXT NOT NULL CHECK (source IN ('claude', 'rules')),
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    claim_type TEXT NOT NULL CHECK (claim_type IN ('fact', 'opinion', 'rumor', 'analysis',
+                                                   'unclear')),
+    key_claim TEXT NOT NULL DEFAULT '',
+    event_date TEXT,                 -- when the event happened, if the text says
+    verifiable INTEGER NOT NULL CHECK (verifiable IN (0, 1)),
+    confirmed_by TEXT,               -- id of a company filing within 3 days, else NULL
+    outlets INTEGER NOT NULL DEFAULT 1,
+    freshness TEXT NOT NULL CHECK (freshness IN ('fresh', 'stale', 'old event')),
+    detail TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS record_quality_r ON record_quality(record_id);
+"""
+
 MIGRATIONS = {
     1: SCHEMA,
     2: SCHEMA_V2,
@@ -467,6 +491,7 @@ MIGRATIONS = {
     6: SCHEMA_V6,
     7: SCHEMA_V7,
     8: SCHEMA_V8,
+    9: SCHEMA_V9,
 }
 
 
