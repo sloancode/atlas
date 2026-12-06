@@ -8,6 +8,8 @@ search   look things up in memory
 ingest   download prices, news, macro and SEC data
 backtest test the swing strategies (train/validation/test + walk-forward)
 research run every research agent on one ticker (research only, never trades)
+scan     find stocks matching the strategies' entry rules, research the top ones
+journal  score predictions that are due, update the simulated paper ledger, show accuracy
 """
 
 from __future__ import annotations
@@ -15,15 +17,17 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import timedelta
+from datetime import date, timedelta
 
 from app.brain import (
     activity,
     db,
+    journal,
     notes,
     pipeline,
     research,
     retrieval,
+    scanner,
     swing,
     universe,
     validation,
@@ -35,7 +39,18 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.brain")
     p.add_argument(
         "command",
-        choices=["status", "check", "backup", "notes", "search", "ingest", "backtest", "research"],
+        choices=[
+            "status",
+            "check",
+            "backup",
+            "notes",
+            "search",
+            "ingest",
+            "backtest",
+            "research",
+            "scan",
+            "journal",
+        ],
     )
     p.add_argument(
         "text", nargs="?", default="", help="search: words to look for; research: the ticker"
@@ -43,7 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ticker")
     p.add_argument("--category")
     p.add_argument("--days", type=int, help="only records from the last N days")
-    p.add_argument("--limit", type=int, default=10)
+    p.add_argument(
+        "--limit", type=int, default=None, help="search: results (10); scan: stocks to research (5)"
+    )
     p.add_argument("--steps", help="ingest only: comma-separated steps")
     p.add_argument(
         "--strategy", help="backtest: one strategy (default all); research: strategy to check"
@@ -137,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:  # noqa: BLE001 - weekday fallback for the date
                 broker = None
             day = research.last_close_day(broker)
-            out = research.research(conn, ticker, day, strategy=args.strategy)
+            out = _research(conn, ticker, day, args.strategy)
             print(f"{ticker} as of {day}: {out['conclusion'].replace('_', ' ').upper()}")
             print("  " + " ".join(out["review"]["reasons"]))
             for d in out["review"]["disagreements"]:
@@ -150,13 +167,81 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  {'':10} {'':12} {line[:110]}")
             if cfg.vault_dir is not None:
                 print(f"note: {research.write_note(cfg.vault_dir, out)}")
+            if out.get("journal_id"):
+                print(f"journal: {out['journal_id']} (2 predictions due in 20 trading days)")
             activity.record(conn, "research", ticker, out["conclusion"])
+            return 0
+        if args.command == "scan":
+            names = [args.strategy] if args.strategy else None
+            if names and names[0] not in swing.STRATEGIES:
+                print(
+                    f"error: unknown strategy; choose from {list(swing.STRATEGIES)}",
+                    file=sys.stderr,
+                )
+                return 2
+            res = scanner.scan(conn, strategies=names)
+            if "error" in res:
+                print(f"error: {res['error']}", file=sys.stderr)
+                return 2
+            print(
+                f"scan {res['day']}: {len(res['candidates'])} matches in "
+                f"{res['symbols_scanned']} symbols"
+            )
+            for c in res["candidates"][:20]:
+                strats = ", ".join(f"{s['name']} ({s['verdict']})" for s in c["strategies"])
+                print(f"  {c['ticker']:6} {c['close']:>9}  {strats}")
+            if cfg.vault_dir is not None:
+                print(f"note: {scanner.write_note(cfg.vault_dir, res, db.utcnow())}")
+            top = res["candidates"][: max(0, 5 if args.limit is None else args.limit)]
+            if top:
+                print(f"researching the top {len(top)}:")
+            day = date.fromisoformat(res["day"])
+            for c in top:
+                out = _research(conn, c["ticker"], day, c["best_strategy"])
+                print(
+                    f"  {c['ticker']:6} {out['conclusion'].replace('_', ' ')}"
+                    f" ({c['best_strategy']})"
+                )
+                if cfg.vault_dir is not None:
+                    research.write_note(cfg.vault_dir, out)
+            activity.record(conn, "scan", res["day"], f"{len(res['candidates'])} matches")
+            return 0
+        if args.command == "journal":
+            out = journal.review(conn)
+            p, led, cal = out["predictions"], out["ledger"], out["calibration"]
+            print(
+                f"predictions: {p['scored']} scored now, {p['waiting_for_prices']} waiting "
+                f"for prices, {p['missing_data']} unscorable; {cal['open']} still open"
+            )
+            if cal["scored"]:
+                print(
+                    f"accuracy: right {cal['hit_rate_pct']}% of {cal['scored']} "
+                    f"(Brier {cal['brier']})"
+                )
+                for k, v in cal["by_verdict"].items():
+                    print(
+                        f"  {k:22} n={v['n']:<4} right {v['hit_rate_pct']}%"
+                        f"  (said {v['avg_confidence_pct']}%)"
+                    )
+            else:
+                print(f"accuracy: {cal['note']}")
+            if cal.get("warning"):
+                print(f"  ({cal['warning']})")
+            print(
+                f"paper ledger (simulated): equity ${led['equity']:,}, "
+                f"{len(led['open'])} open, {led['closed_trades']} closed, "
+                f"drawdown {led['drawdown_pct']}%"
+            )
+            if cfg.vault_dir is not None:
+                for rel in journal.write_notes(cfg.vault_dir, out, db.utcnow()):
+                    print(f"note: {rel}")
+            activity.record(conn, "journal", "review", json.dumps(out["predictions"]))
             return 0
         if args.command == "search":
             now = db.utcnow()
             since = now - timedelta(days=args.days) if args.days else None
             f = retrieval.Filters(ticker=args.ticker, category=args.category, since=since)
-            hits = retrieval.search(conn, args.text or None, None, f, now, args.limit)
+            hits = retrieval.search(conn, args.text or None, None, f, now, args.limit or 10)
             if not hits:
                 print("Nothing found in memory.")
             for h in hits:
@@ -177,6 +262,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         conn.close()
+
+
+def _research(conn, ticker: str, day: date, strategy: str | None) -> dict:
+    """Research with the simulated ledger's positions and drawdown, then write it down."""
+    led = journal.ledger(conn)
+    out = research.research(
+        conn,
+        ticker,
+        day,
+        strategy=strategy,
+        equity=led["equity"],
+        positions=led["positions"],
+        drawdown_pct=led["drawdown_pct"],
+    )
+    out["journal_id"] = journal.record(conn, out)
+    return out
 
 
 if __name__ == "__main__":

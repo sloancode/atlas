@@ -24,7 +24,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 5. Research pipeline (Alpaca prices and news, RSS, FRED, SEC filings, facts, Form 4) | done |
 | 7. Swing backtester and validation | done |
 | 6. Research agents and independent risk layer | done |
-| 8. Trade journal and prediction tracking | planned |
+| 8. Opportunity scanner, trade journal, prediction tracking, simulated paper ledger | done |
 | 9. Daily, weekly, monthly reports and dashboards | planned |
 | 10-11. Evaluation and paper validation | planned |
 
@@ -80,11 +80,14 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain ingest   # today's research download (--steps prices,news)
 .venv/bin/python -m app.brain backtest # test all swing strategies (--strategy breakout)
 .venv/bin/python -m app.brain research NVDA  # every research agent on one stock (--strategy breakout)
+.venv/bin/python -m app.brain scan     # entry-rule matches today; researches the top 5 (--limit 5)
+.venv/bin/python -m app.brain journal  # score due predictions, run the simulated ledger, accuracy
 ```
 
 On the server the same commands run with the settings loaded through the helper:
 `atlas-bot brain status`, `atlas-bot brain ingest`, `atlas-bot brain search "words" --ticker NVDA`,
-`atlas-bot brain backtest`, `atlas-bot brain research NVDA`.
+`atlas-bot brain backtest`, `atlas-bot brain research NVDA`, `atlas-bot brain scan`,
+`atlas-bot brain journal`.
 
 ## Notes in Obsidian (phase 3)
 
@@ -183,6 +186,31 @@ its facts (with numbers and dates), its interpretation, its warnings, and the da
   `02-Company-Research/Company-Profiles/<date> <TICKER> research.md`.
 - Without SEC numbers the stock agent says "unavailable"; without news the catalyst agent says
   so. Missing data is never filled in.
+
+## Scanner, journal and prediction tracking (phase 8)
+
+`app/brain/scanner.py`, `journal.py`.
+
+- **Scanner:** runs every strategy's entry rule from `swing.py` (the same code the backtest
+  measured) on the latest stored day, lists the matches with each strategy's latest backtest
+  verdict, and researches the top 5. Results: `05-Trade-Intelligence/Opportunity-Scanner/`.
+- **Journal:** every research run with a price and a stop is written down before its outcome
+  is known, whatever the verdict: a `proposals` row (thesis, evidence for and against, risks),
+  its `risk_checks` row, and two `predictions`: "up after 20 trading days" (confidence = how
+  often similar past setups were up, from the history agent with 30+ observations, else 0.5)
+  and "never closes below the stop in 20 trading days" (0.5). The same stock, day and strategy
+  is recorded once.
+- **Scoring:** `journal` scores predictions once 20 trading days of prices exist; with prices
+  still missing 10 days after the due date, the prediction is marked unscorable (never guessed).
+  Accuracy is reported overall, by verdict, by prediction, and by stated confidence, with a
+  Brier score; under 30 scored predictions it says they're too few to judge.
+- **Simulated paper ledger:** only strong candidates that passed the risk check are "bought",
+  at the next day's open plus 10 bps, sized at 1% risk (15% cap) of ledger equity, and sold at
+  the stop (at the open if it gaps through) or after 20 trading days. These are rows in
+  `trade_events`, never broker orders. Its equity, open positions and drawdown feed the next
+  risk checks (sector, correlation and the 15% drawdown stop).
+- Notes: `06-Performance/Prediction-Accuracy/Prediction accuracy.md` and
+  `05-Trade-Intelligence/Trade-Journal/Paper ledger.md`.
 
 ## Swing backtester and validation (phase 7)
 
