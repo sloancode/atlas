@@ -17,6 +17,7 @@ from typing import Any
 
 from app.brain import (
     activity,
+    adversary,
     db,
     evaluate,
     journal,
@@ -73,13 +74,22 @@ def run_daily(
         if not scan or "candidates" not in scan:
             return []
         done = []
+        claude = llm.Claude(conn)  # one per run: its error count pauses Claude for the run
         for c in scan["candidates"][:SCAN_RESEARCH]:
             res = research.research_and_record(
-                conn, c["ticker"], date.fromisoformat(day), c["best_strategy"], now
+                conn, c["ticker"], date.fromisoformat(day), c["best_strategy"], now, claude
             )
             if vault is not None:
                 research.write_note(vault, res)
-            done.append({"ticker": c["ticker"], "conclusion": res["conclusion"]})
+            adv = res.get("adversary")
+            done.append(
+                {
+                    "ticker": c["ticker"],
+                    "conclusion": res["conclusion"],
+                    "adversary": adv["review"]["recommendation"] if adv else None,
+                    "adversary_source": adv["source"] if adv else None,
+                }
+            )
         return done
 
     out["researched"] = step("research", research_top) or []
@@ -111,6 +121,7 @@ def run_daily(
         paths.append(reports.write(vault, *reports.dashboard(conn, day, now), now))
         paths.append(truth.write_dashboard(vault, truth.report(conn), now))
         paths.append(llm.write_note(vault, llm.status(conn, now), now))
+        paths.append(adversary.write_index(vault, conn, now))
         return paths
 
     out["notes"] = step("reports", write_notes) or []

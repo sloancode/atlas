@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -39,6 +39,7 @@ APPEND_ONLY = (
     "forecasts",
     "forecast_outcomes",
     "llm_calls",
+    "adversarial_reviews",
 )
 
 SCHEMA = """
@@ -401,7 +402,38 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 CREATE INDEX IF NOT EXISTS llm_calls_at ON llm_calls(at);
 """
 
-MIGRATIONS = {1: SCHEMA, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4, 5: SCHEMA_V5}
+SCHEMA_V6 = """
+-- Independent challenge of each proposed trade, and the research side's rebuttal.
+CREATE TABLE IF NOT EXISTS adversarial_reviews (
+    id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    journal_id TEXT,
+    record_id TEXT,
+    ticker TEXT NOT NULL,
+    as_of TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('claude', 'rules')),
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    status TEXT NOT NULL,
+    recommendation TEXT NOT NULL CHECK (recommendation IN ('reject', 'monitor', 'further_review')),
+    severity TEXT NOT NULL CHECK (severity IN ('substantial', 'minor')),
+    conclusion_before TEXT NOT NULL,
+    conclusion_after TEXT NOT NULL,
+    review TEXT NOT NULL,
+    rebuttal TEXT,
+    cost_usd REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS adversarial_reviews_at ON adversarial_reviews(created_at);
+"""
+
+MIGRATIONS = {
+    1: SCHEMA,
+    2: SCHEMA_V2,
+    3: SCHEMA_V3,
+    4: SCHEMA_V4,
+    5: SCHEMA_V5,
+    6: SCHEMA_V6,
+}
 
 
 class BrainDBError(RuntimeError):

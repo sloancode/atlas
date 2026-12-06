@@ -24,6 +24,7 @@ from datetime import date, timedelta
 
 from app.brain import (
     activity,
+    adversary,
     automation,
     db,
     evaluate,
@@ -182,6 +183,15 @@ def main(argv: list[str] | None = None) -> int:
             day = research.last_close_day(broker)
             out = research.research_and_record(conn, ticker, day, args.strategy)
             print(f"{ticker} as of {day}: {out['conclusion'].replace('_', ' ').upper()}")
+            if out.get("adversary"):
+                adv = out["adversary"]
+                rv = adv["review"]
+                print(
+                    f"  adversary ({adv['source']}): {rv['recommendation'].replace('_', ' ')}, "
+                    f"objections {rv['severity']}: {rv['strongest_argument'][:140]}"
+                )
+                if (adv.get("rebuttal") or {}).get("revised_view"):
+                    print(f"  rebuttal: research view {adv['rebuttal']['revised_view']}")
             print("  " + " ".join(out["review"]["reasons"]))
             for d in out["review"]["disagreements"]:
                 print(f"  disagreement: {d}")
@@ -193,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  {'':10} {'':12} {line[:110]}")
             if cfg.vault_dir is not None:
                 print(f"note: {research.write_note(cfg.vault_dir, out)}")
+                adversary.write_index(cfg.vault_dir, conn)
             if out.get("journal_id"):
                 print(f"journal: {out['journal_id']} (2 predictions due in 20 trading days)")
             activity.record(conn, "research", ticker, out["conclusion"])
@@ -222,14 +233,25 @@ def main(argv: list[str] | None = None) -> int:
             if top:
                 print(f"researching the top {len(top)}:")
             day = date.fromisoformat(res["day"])
+            claude = llm.Claude(conn)
             for c in top:
-                out = research.research_and_record(conn, c["ticker"], day, c["best_strategy"])
+                out = research.research_and_record(
+                    conn, c["ticker"], day, c["best_strategy"], claude=claude
+                )
+                adv = out.get("adversary")
+                tag = (
+                    f" [adversary {adv['source']}: {adv['review']['recommendation']}]"
+                    if adv
+                    else ""
+                )
                 print(
                     f"  {c['ticker']:6} {out['conclusion'].replace('_', ' ')}"
-                    f" ({c['best_strategy']}): {' '.join(out['review']['reasons'])}"
+                    f" ({c['best_strategy']}){tag}: {' '.join(out['review']['reasons'])}"
                 )
                 if cfg.vault_dir is not None:
                     research.write_note(cfg.vault_dir, out)
+            if top and cfg.vault_dir is not None:
+                adversary.write_index(cfg.vault_dir, conn)
             activity.record(conn, "scan", res["day"], f"{len(res['candidates'])} matches")
             return 0
         if args.command == "daily":
