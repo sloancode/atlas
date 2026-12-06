@@ -31,6 +31,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 2-B. Performance truth engine (forecasts from research, scan and the live bot, scored at 1/5/20/60 days) | done |
 | 2-H core. Research-side Claude layer (caps, cache, cost log) | done |
 | 2-C. Independent adversarial reviewer + research rebuttal | done |
+| 2-D. Strategy promotion stages 1-6 with history | done |
 
 ## Operating modes (`ATLAS_BRAIN_MODE`)
 
@@ -54,7 +55,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v6)
+## Database tables (schema v7)
 
 | Table | Holds |
 |---|---|
@@ -69,6 +70,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `forecasts`, `forecast_outcomes` | truth engine: one row per idea and horizon (1/5/20/60 days), and its score |
 | `llm_calls` | every research-side Claude attempt: agent, task, model, prompt version, tokens, cost, status |
 | `adversarial_reviews` | each challenge of a proposed trade, the rebuttal, and the verdict before and after |
+| `strategy_stages` | strategy promotion history: one row per stage per assessment, plus owner approvals |
 | `proposals`, `trade_events`, `risk_checks` | trade theses (also rejected ones), simulated trade life, risk verdicts |
 | `strategy_versions`, `backtests` | every strategy version and every test run with its full config |
 | `activity_log`, `api_usage` | what each part did, and how many calls each provider got |
@@ -94,6 +96,8 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain readiness  # the gates before real paper orders are proposed
 .venv/bin/python -m app.brain truth    # score due forecasts, write the Intelligence dashboard
 .venv/bin/python -m app.brain claude   # research Claude spend and calls (--check: one tiny paid call)
+.venv/bin/python -m app.brain promote  # walk every strategy through the promotion stages (after backtest)
+.venv/bin/python -m app.brain promote momentum --approve --by NAME  # owner approval, stage 6
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -361,6 +365,37 @@ run; never by replays).
 - **Limits.** Prompts are untested against the live API until the first server run; whether
   the reviewer's rejections actually avoid losers is only measurable once the truth engine
   has scored enough reviewed ideas (30+).
+
+## Strategy promotion (phase 2-D)
+
+`app/brain/promotion.py`, run with `promote` (all strategies, or one by name) after `backtest`.
+Each assessment walks the stages in order, stores one row per stage in `strategy_stages`
+(append-only) and stops at the first stage not passed. "Waiting" means the evidence doesn't
+exist yet; "failed" means it exists and falls short.
+
+1. **Idea**: hypothesis, when it should work and when it should fail are written down.
+2. **Initial backtest**: the stored in-sample (train) run has 30+ trades and a profit after
+   costs.
+3. **Robustness**: the validation verdict out of sample (30+ trades, profit, profit factor
+   1.1+, Sharpe at least SPY's, drawdown at most 1.5x SPY's); money made in at least half the
+   market regimes; walk-forward profitable, Sharpe at least SPY's, 60%+ of windows profitable.
+   Only then the extra runs on the test period: 2x and 3x slippage (2x must stay profitable with
+   profit factor 1.0+) and each numeric setting plus the ATR stop moved 25% down and up (all
+   must stay profitable). These runs are stored as backtests marked `promotion:` and never
+   count as the strategy's own results.
+4. **Paper trading**: the strategy's scanner matches as scored by the truth engine at 20
+   trading days: 30+ scored over 60+ days, profitable after 0.2% costs on average, and better
+   than SPY over the same windows. Entry is the signal day's close; live fills would differ.
+5. **Promotion review**: Sharpe at least the median of the other strategies' latest test runs,
+   walk-forward return at least SPY's over the same windows; the rank by Sharpe is shown.
+6. **Approved research strategy**: only `promote NAME --approve --by NAME`, and only straight
+   after a passed review (a database check refuses approvals not made by an owner). Approval
+   is a record; it never changes the live bot or its configuration. If a later assessment
+   falls short, the approval is reported as lapsed and kept.
+
+The board is `04-Strategies/Promotion board.md` (also refreshed by the daily run): furthest
+stage per strategy, what's missing, and the last 90 days of decisions. A high return on its own
+never promotes anything.
 
 ## Swing backtester and validation (phase 7)
 

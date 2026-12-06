@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -40,6 +40,7 @@ APPEND_ONLY = (
     "forecast_outcomes",
     "llm_calls",
     "adversarial_reviews",
+    "strategy_stages",
 )
 
 SCHEMA = """
@@ -426,6 +427,25 @@ CREATE TABLE IF NOT EXISTS adversarial_reviews (
 CREATE INDEX IF NOT EXISTS adversarial_reviews_at ON adversarial_reviews(created_at);
 """
 
+SCHEMA_V7 = """
+-- Strategy promotion history: one row per stage per assessment, plus owner approvals.
+CREATE TABLE IF NOT EXISTS strategy_stages (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    version TEXT NOT NULL,
+    stage TEXT NOT NULL CHECK (stage IN ('idea', 'backtest', 'robustness', 'paper',
+                                         'promotion_review', 'approved')),
+    outcome TEXT NOT NULL CHECK (outcome IN ('passed', 'failed', 'waiting')),
+    reasons TEXT NOT NULL DEFAULT '[]',
+    evidence TEXT NOT NULL DEFAULT '{}',
+    decided_by TEXT NOT NULL,
+    CHECK (stage != 'approved' OR decided_by LIKE 'owner:%')
+);
+CREATE INDEX IF NOT EXISTS strategy_stages_s ON strategy_stages(strategy, id);
+"""
+
 MIGRATIONS = {
     1: SCHEMA,
     2: SCHEMA_V2,
@@ -433,6 +453,7 @@ MIGRATIONS = {
     4: SCHEMA_V4,
     5: SCHEMA_V5,
     6: SCHEMA_V6,
+    7: SCHEMA_V7,
 }
 
 

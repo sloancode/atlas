@@ -32,6 +32,7 @@ from app.brain import (
     llm,
     notes,
     pipeline,
+    promotion,
     research,
     retrieval,
     scanner,
@@ -64,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
             "readiness",
             "truth",
             "claude",
+            "promote",
         ],
     )
     p.add_argument(
@@ -83,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--check", action="store_true", help="claude: one tiny paid call to prove the key works"
     )
+    p.add_argument("--approve", action="store_true", help="promote: owner approves stage 6")
+    p.add_argument("--by", help="promote --approve: who approves")
     args = p.parse_args(argv)
     try:
         cfg = BrainConfig.from_env()
@@ -326,6 +330,48 @@ def main(argv: list[str] | None = None) -> int:
                 print("no forecast has reached its horizon yet")
             if cfg.vault_dir is not None:
                 print(f"note: {truth.write_dashboard(cfg.vault_dir, rep)}")
+            return 0
+        if args.command == "promote":
+            name = (args.text or args.strategy or "").strip()
+            if name and name not in swing.STRATEGIES:
+                print(
+                    f"error: unknown strategy; choose from {list(swing.STRATEGIES)}",
+                    file=sys.stderr,
+                )
+                return 2
+            if args.approve:
+                if not name:
+                    print("error: name the strategy to approve", file=sys.stderr)
+                    return 2
+                out = promotion.approve(conn, swing.STRATEGIES[name], args.by or "")
+                print(json.dumps(out, indent=2, default=str))
+                if cfg.vault_dir is not None:
+                    promotion.write_board(cfg.vault_dir, conn)
+                return 0 if out["ok"] else 1
+            cache: dict = {}
+
+            def load():
+                if not cache:
+                    panel = swing.load_panel(conn, universe.symbols())
+                    names_ = [name] if name else list(swing.STRATEGIES)
+                    needs_sue = any("sue" in swing.STRATEGIES[n].needs for n in names_)
+                    cache["v"] = (
+                        panel,
+                        swing.earnings_days(conn),
+                        sec.sue_events(conn) if needs_sue else None,
+                    )
+                return cache["v"]
+
+            for n in [name] if name else list(swing.STRATEGIES):
+                res = promotion.assess(conn, swing.STRATEGIES[n], load)
+                last = res["stages"][-1]
+                print(
+                    f"{n:18} {promotion.LABEL[last['stage']]:26} {last['outcome']:8} "
+                    f"{'; '.join(last['reasons'])[:150]}"
+                )
+            if cfg.vault_dir is not None:
+                print(f"note: {promotion.write_board(cfg.vault_dir, conn)}")
+            activity.record(conn, "promote", "assess", name or "all")
             return 0
         if args.command == "claude":
             if args.check:

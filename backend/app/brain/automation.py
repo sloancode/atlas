@@ -24,6 +24,7 @@ from app.brain import (
     llm,
     notes,
     pipeline,
+    promotion,
     reports,
     research,
     scanner,
@@ -122,6 +123,7 @@ def run_daily(
         paths.append(truth.write_dashboard(vault, truth.report(conn), now))
         paths.append(llm.write_note(vault, llm.status(conn, now), now))
         paths.append(adversary.write_index(vault, conn, now))
+        paths.append(promotion.write_board(vault, conn, now))
         return paths
 
     out["notes"] = step("reports", write_notes) or []
