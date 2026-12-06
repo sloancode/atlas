@@ -9,6 +9,7 @@ Steps (all free; none needs a new key):
     macro     FRED yields, inflation, jobs, dollar, credit   (no key; Treasury/Cboe fallback)
     filings   SEC 8-K/10-Q/10-K events and Form 4 trades     (needs ATLAS_BRAIN_SEC_USER_AGENT)
     facts     SEC company numbers (cached a week)            (needs ATLAS_BRAIN_SEC_USER_AGENT)
+    short_interest  FINRA short interest, twice a month      (no key; public CSV)
 """
 
 from __future__ import annotations
@@ -18,11 +19,11 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
-from app.brain import activity, macro, market_data, news_ingest, sec, universe
+from app.brain import activity, macro, market_data, news_ingest, sec, short_interest, universe
 from app.brain.db import utcnow
 from app.brain.fetch import Fetcher
 
-STEPS = ("universe", "prices", "news", "rss", "macro", "filings", "facts")
+STEPS = ("universe", "prices", "news", "rss", "macro", "filings", "facts", "short_interest")
 ONE_TIME_STEPS = ("earnings_history",)  # only when asked for with --steps
 
 
@@ -160,6 +161,21 @@ def run(
         "facts",
         lambda: sec.update_fundamentals(conn, sec_fetcher(), stocks, now=now, progress=progress),
     )
+
+    def short_step():
+        fetchers.setdefault(
+            "finra",
+            Fetcher(
+                conn,
+                "finra",
+                min_interval=1.0,
+                user_agent="Mozilla/5.0 (compatible; atlas-research)",
+                max_failures=3,
+            ),
+        )
+        return short_interest.update(conn, fetchers["finra"], stocks, now)
+
+    step("short_interest", short_step)
     step(
         "earnings_history",
         lambda: sec.backfill_earnings(conn, sec_fetcher(), stocks, now=now, progress=progress),

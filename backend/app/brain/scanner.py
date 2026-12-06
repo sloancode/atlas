@@ -51,7 +51,8 @@ def scan(
     today = bench.index[-1]
     prev = bench.index[-2]
     verdicts = strategy_verdicts(conn)
-    names = strategies or list(swing.STRATEGIES)
+    # research, risk checks and the ledger are long-only, so short-side rules aren't scanned
+    names = strategies or [n for n, st in swing.STRATEGIES.items() if st.side == "long"]
     by_symbol: dict[str, dict[str, Any]] = {}
     skipped_stale = 0
     earnings = swing.earnings_days(conn)

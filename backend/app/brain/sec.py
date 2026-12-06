@@ -259,6 +259,77 @@ def quarters(conn: sqlite3.Connection, ticker: str, concept: str, day: str) -> l
     return sorted(out.values(), key=lambda r: r["period_end"], reverse=True)
 
 
+SUE_CONCEPT = "EarningsPerShareDiluted"
+SUE_MIN_HISTORY = 4  # past year-over-year changes needed to judge how unusual this one is
+
+
+def _yoy_changes(rows: list[dict[str, Any]]) -> list[float]:
+    """Per quarter (newest first): value minus the same quarter a year earlier."""
+    out = []
+    for i, r in enumerate(rows):
+        end = date.fromisoformat(r["period_end"])
+        prior = next(
+            (
+                x
+                for x in rows[i + 1 :]
+                if abs((end - date.fromisoformat(x["period_end"])).days - 364) < 20
+            ),
+            None,
+        )
+        if prior is None:
+            break
+        out.append(r["value"] - prior["value"])
+    return out
+
+
+def surprise(rows: list[dict[str, Any]]) -> float | None:
+    """Standardized unexpected earnings (SUE) for the newest quarter in `rows` (newest first):
+    its change vs the same quarter a year earlier, divided by how much those yearly changes
+    usually vary (standard deviation of the previous up to 8). None without enough history."""
+    ch = _yoy_changes(rows)
+    if len(ch) < SUE_MIN_HISTORY + 1:
+        return None
+    past = ch[1:9]
+    mean = sum(past) / len(past)
+    sd = (sum((x - mean) ** 2 for x in past) / (len(past) - 1)) ** 0.5
+    if sd <= 0:
+        return None
+    return ch[0] / sd
+
+
+def sue_events(
+    conn: sqlite3.Connection, tickers: Iterable[str] | None = None
+) -> dict[str, dict[str, float]]:
+    """{filing day: {ticker: SUE}} for each 10-Q/10-K that reported a new quarter's diluted
+    EPS. Point in time: each SUE uses only numbers filed by that day. The XBRL filing often
+    comes after the earnings press release, so a strategy using this trades later than PEAD."""
+    if tickers is None:
+        tickers = [
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT ticker FROM fundamentals WHERE concept = ?", (SUE_CONCEPT,)
+            )
+        ]
+    out: dict[str, dict[str, float]] = {}
+    for t in tickers:
+        days = [
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT filed FROM fundamentals WHERE ticker = ? AND concept = ?"
+                " AND form IN ('10-Q', '10-K', '10-Q/A', '10-K/A') ORDER BY filed",
+                (t.upper(), SUE_CONCEPT),
+            )
+        ]
+        for d in days:
+            rows = quarters(conn, t, SUE_CONCEPT, d)
+            if not rows or rows[0]["filed"] != d:
+                continue  # nothing new that day (a restatement of older periods)
+            s = surprise(rows)
+            if s is not None:
+                out.setdefault(d, {})[t.upper()] = round(s, 3)
+    return out
+
+
 def ttm(rows: list[dict[str, Any]]) -> float | None:
     """Sum of the latest four consecutive quarters (from `quarters`), else None."""
     if len(rows) < 4:

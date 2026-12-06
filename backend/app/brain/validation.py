@@ -150,6 +150,7 @@ def walk_forward(
     grid: dict[str, list] | None = None,
     cfg: swing.SimConfig = swing.SimConfig(),
     earnings=None,
+    sue=None,
 ) -> WalkForward:
     """Tune on `train` days, trade the next `test` days, step forward by `test`. The
     out-of-sample pieces are chained into one equity curve."""
@@ -161,10 +162,10 @@ def walk_forward(
         te = (days[i + train], days[i + train + test - 1])
         scored = []
         for v in variants:
-            m = swing.simulate(panel, v, *tr, cfg, earnings).metrics()
+            m = swing.simulate(panel, v, *tr, cfg, earnings, sue=sue).metrics()
             scored.append((_score(m), v))
         best = max(scored, key=lambda t: t[0])[1]
-        res = swing.simulate(panel, best, *te, cfg, earnings)
+        res = swing.simulate(panel, best, *te, cfg, earnings, sue=sue)
         scale = eq[-1] / cfg.capital
         eq += [v * scale for v in res.equity[1:]]
         bscale = bench[-1] / cfg.capital
@@ -240,6 +241,7 @@ def evaluate(
     earnings=None,
     grid: dict[str, list] | None = None,
     now: datetime | None = None,
+    sue=None,
 ) -> dict[str, Any]:
     """Full check of one strategy: splits, walk-forward, regimes, verdict; all saved."""
     bench = panel["SPY"]
@@ -249,13 +251,13 @@ def evaluate(
         return {"strategy": strat.name, "error": f"only {len(days)} usable days; need 400+"}
     out: dict[str, Any] = {"strategy": strat.name, "version": strat.version, "splits": {}}
     for name, (a, b) in split_days(days).items():
-        res = swing.simulate(panel, strat, a, b, cfg, earnings)
+        res = swing.simulate(panel, strat, a, b, cfg, earnings, sue=sue)
         m = res.metrics()
         if name == "test":
             m["by_regime"] = by_regime(res, labels)
         out["splits"][name] = {"period": [a, b], **m}
         save(conn, strat, name, a, b, m, cfg, now=now)
-    wf = walk_forward(panel, strat, days, grid=grid, cfg=cfg, earnings=earnings)
+    wf = walk_forward(panel, strat, days, grid=grid, cfg=cfg, earnings=earnings, sue=sue)
     wfm = wf.metrics() if wf.windows else {"error": "not enough days for walk-forward"}
     wfm["combos_tried"] = wf.combos_tried
     out["walk_forward"] = {**wfm, "windows": len(wf.windows)}

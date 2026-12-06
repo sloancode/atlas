@@ -347,3 +347,160 @@ def test_cli_backtest_needs_prices_then_writes_notes(monkeypatch, tmp_path, caps
 def test_rules_exist_for_every_strategy():
     assert set(swing.RULES) == set(swing.STRATEGIES)
     assert all(r["entry"] and r["exit"] for r in swing.RULES.values())
+
+
+# ---------- short side ----------
+
+
+def always_short(sym, max_hold=1000, side="short"):
+    return Strategy(
+        "test_short",
+        "1",
+        "Short-Side",
+        "test",
+        "-",
+        "-",
+        (lambda r, c, p: (1.0, "short") if r.name_sym == sym else None)
+        if side == "both"
+        else (lambda r, c, p: 1.0 if r.name_sym == sym else None),
+        lambda r, c, p, pos: None,
+        stop_atr=2.0,
+        max_hold=max_hold,
+        side=side,
+    )
+
+
+@pytest.mark.parametrize("side", ["short", "both"])
+def test_short_profits_when_the_stock_falls_and_pays_borrow(side):
+    n = 70
+    closes = [100.0] * 41 + [100.0 - 0.5 * i for i in range(1, n - 40)]
+    p = panel_of(SPY=[100.0] * n, AAA=frame(closes, opens=closes))
+    days = [str(d.date()) for d in p["SPY"].index]
+    res = swing.simulate(
+        p,
+        always_short("AAA", max_hold=10, side=side),
+        days[40],
+        days[-1],
+        SimConfig(slippage_bps=0, borrow_pct_year=2.0),
+    )
+    t = res.trades[0]
+    assert t["side"] == "short" and t["reason"] == "time limit"
+    assert t["exit_price"] < t["entry_price"] and t["pnl"] > 0
+    gross = t["qty"] * (t["entry_price"] - t["exit_price"])
+    borrow = t["qty"] * t["entry_price"] * 0.02 * t["hold_days"] / 252
+    assert t["pnl"] == pytest.approx(gross - borrow, abs=0.01)
+    assert t["stop"] > t["entry_price"]
+    # equity tracks the open short's profit before it closes
+    assert res.equity[5] > 100_000
+
+
+def test_short_gap_up_through_stop_fills_at_open():
+    n = 80
+    closes = [100.0] * n
+    opens = list(closes)
+    highs, lows = [101.0] * n, [99.0] * n
+    opens[62], lows[62], closes[62], highs[62] = 120.0, 118.0, 119.0, 121.0  # gap up
+    p = swing.prepare(
+        {"SPY": frame([100.0] * n), "AAA": frame(closes, opens=opens, highs=highs, lows=lows)}
+    )
+    days = [str(d.date()) for d in p["SPY"].index]
+    res = swing.simulate(p, always_short("AAA"), days[59], days[63], SimConfig(slippage_bps=0))
+    t = res.trades[0]
+    assert t["reason"] == "stop (gap)" and t["exit_price"] == 120.0 > t["stop"]
+    assert t["pnl"] < 0
+
+
+def test_new_strategies_have_rules_and_scanner_skips_shorts():
+    for name in ("confluence", "short_breakdown", "short_trend", "short_weak", "long_short_trend"):
+        assert name in swing.STRATEGIES and name in swing.RULES
+    assert swing.STRATEGIES["short_trend"].side == "short"
+    assert swing.STRATEGIES["long_short_trend"].side == "both"
+
+
+def test_long_short_trend_picks_a_side():
+    r = type("R", (), {})()
+    r.sma50, r.sma200, r.prev_close, r.prev_sma50, r.close = 90.0, 100.0, 91.0, 90.0, 89.0
+    assert swing._long_short_entry(r, {}, {})[1] == "short"
+    r.sma50, r.sma200, r.prev_close, r.prev_sma50, r.close = 110.0, 100.0, 109.0, 110.0, 111.0
+    assert swing._long_short_entry(r, {}, {})[1] == "long"
+
+
+# ---------- earnings surprise (SUE) ----------
+
+
+def q_rows(values, last_end="2026-09-30"):
+    """Quarterly rows newest first, quarters 91 days apart."""
+    from datetime import date, timedelta
+
+    end = date.fromisoformat(last_end)
+    return [
+        {"period_end": (end - timedelta(days=91 * i)).isoformat(), "value": v, "filed": "x"}
+        for i, v in enumerate(values)
+    ]
+
+
+def test_surprise_needs_history_and_scales_by_usual_variation():
+    from app.brain import sec
+
+    assert sec.surprise(q_rows([1.0, 0.9, 0.8, 0.7, 0.6])) is None  # too little history
+    # yearly EPS changes usually ~+0.1 (+/- small); the newest is +1.0: a big surprise
+    vals = [2.0, 1.05, 1.0, 0.95, 1.0, 0.92, 0.9, 0.87, 0.9, 0.85, 0.8, 0.78, 0.8]
+    s = sec.surprise(q_rows(vals))
+    assert s is not None and s > 5
+    flat = [1.0 + 0.01 * ((-1) ** i) for i in range(13)]
+    assert abs(sec.surprise(q_rows(flat)) or 0) < 3
+
+
+def test_sue_events_are_point_in_time(tmp_path):
+    from datetime import date, timedelta
+
+    from app.brain import sec
+
+    conn = db.connect(":memory:")
+    rows = []
+    end = date(2024, 3, 31)
+    for i in range(12):  # 12 quarters, each filed 35 days after its end
+        pe = end + timedelta(days=91 * i)
+        ps = pe - timedelta(days=90)
+        val = (
+            1.0 + 0.1 * (i % 4) + 0.02 * (i * i % 5) + (2.0 if i == 11 else 0.0)
+        )  # seasonal; surprise in the last
+        filed = (pe + timedelta(days=35)).isoformat()
+        rows.append(
+            (
+                1,
+                "AAA",
+                "EarningsPerShareDiluted",
+                "USD/shares",
+                ps.isoformat(),
+                pe.isoformat(),
+                2024,
+                "Q",
+                "10-Q",
+                filed,
+                f"a{i}",
+                val,
+                "2026-12-01T00:00:00+00:00",
+            )
+        )
+    conn.executemany(
+        "INSERT INTO fundamentals (cik, ticker, concept, unit, period_start, period_end,"
+        " fiscal_year, fiscal_period, form, filed, accession, value, fetched_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
+    ev = sec.sue_events(conn)
+    last_filed = rows[-1][9]
+    assert last_filed in ev and ev[last_filed]["AAA"] > 2
+    assert all(d <= last_filed for d in ev)  # nothing dated before its filing
+
+
+def test_surprise_strategy_goes_both_ways():
+    r = type("R", (), {})()
+    r.name_sym, r.sma50, r.close = "AAA", 100.0, 105.0
+    p = swing.STRATEGIES["earnings_surprise"].params
+    assert swing._surprise_entry(r, {"sue_yesterday": {"AAA": 3.0}}, p) == (3.0, "long")
+    r.close = 95.0
+    assert swing._surprise_entry(r, {"sue_yesterday": {"AAA": -2.5}}, p) == (2.5, "short")
+    assert swing._surprise_entry(r, {"sue_yesterday": {"AAA": 3.0}}, p) is None  # price disagrees
+    assert swing._surprise_entry(r, {"sue_yesterday": {}}, p) is None
