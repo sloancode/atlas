@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OWNER="$(stat -c %U "$ROOT")"
 HOME_DIR="$(getent passwd "$OWNER" | cut -d: -f6)"
-for unit in atlas-bot.service atlas-update.service atlas-update.timer; do
+for unit in atlas-bot.service atlas-update.service atlas-update.timer \
+  atlas-brain.service atlas-brain.timer; do
   sed -e "s|@USER@|$OWNER|g" -e "s|@ROOT@|$ROOT|g" -e "s|@HOME@|$HOME_DIR|g" \
     "$ROOT/scripts/server/$unit" > "/etc/systemd/system/$unit"
 done

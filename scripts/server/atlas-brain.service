@@ -1,0 +1,12 @@
+# Installed by scripts/server/install-units.sh. The Trading Brain's daily research run
+# (download, scan, journal, reports, backup). Research only: never places orders.
+[Unit]
+Description=ATLAS Trading Brain: daily research run
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/atlas-bot brain daily
+TimeoutStartSec=2h
+Nice=10

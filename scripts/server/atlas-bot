@@ -23,6 +23,16 @@ case "${1:-help}" in
             ARGS="$(printf ' %q' "${@:2}")"
             sudo bash -c "set -a; . /etc/atlas/atlas.env; set +a; cd '$ROOT/backend' && \
               exec runuser -u '$OWNER' -- .venv/bin/python -m app.brain$ARGS" ;;
+  daily)    case "${2:-status}" in
+              on)  sudo systemctl enable -q --now atlas-brain.timer
+                   echo "Daily research run is ON (weekdays 5:45 PM New York time)." ;;
+              off) sudo systemctl disable -q --now atlas-brain.timer
+                   echo "Daily research run is OFF." ;;
+              now) sudo systemctl start --no-block atlas-brain.service
+                   echo "Started. Watch it with: sudo journalctl -u atlas-brain -f" ;;
+              *)   systemctl list-timers atlas-brain.timer --no-pager --all || true
+                   sudo journalctl -u atlas-brain -n 15 --no-pager 2>/dev/null || true ;;
+            esac ;;
   reports)  ls -1 "$HOME_DIR/.cache/atlas/reports" 2>/dev/null | tail -14 ;;
   *) cat <<'HELP'
 atlas-bot logs       watch the bot live (Ctrl+C to stop watching)
@@ -44,6 +54,8 @@ atlas-bot brain backtest   test the swing strategies on stored prices (writes st
 atlas-bot brain research NVDA   run every research agent on one stock (never trades)
 atlas-bot brain scan       find stocks matching the strategies today, research the top 5
 atlas-bot brain journal    score predictions that are due, update the simulated paper ledger
+atlas-bot daily on   run the research steps by themselves every weekday after the close
+atlas-bot daily      when it runs next, and what the last run printed (off / now also work)
 HELP
   ;;
 esac
