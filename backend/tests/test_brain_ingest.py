@@ -294,7 +294,9 @@ def test_same_story_on_alpaca_and_rss_counts_once(conn):
 
 
 def test_default_since_overlaps_last_run_but_caps_lookback(conn):
-    assert news_ingest.default_since(conn, NOW) == NOW - timedelta(days=3)
+    assert news_ingest.default_since(conn, NOW) == NOW - timedelta(
+        days=10
+    )  # first run: the catalyst window
     news_ingest.register_sources(conn)
     news_ingest.store_article(
         conn, "alpaca_news", "x", "", None, NOW, ["AAPL"], NOW - timedelta(hours=5)

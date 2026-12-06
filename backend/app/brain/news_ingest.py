@@ -223,10 +223,13 @@ def ingest_rss(
     return out
 
 
-def default_since(conn: sqlite3.Connection, now: datetime, max_days: int = 3) -> datetime:
-    """From the newest stored news (minus an hour of overlap), at most `max_days` back."""
+def default_since(
+    conn: sqlite3.Connection, now: datetime, max_days: int = 3, first_days: int = 10
+) -> datetime:
+    """From the newest stored news (minus an hour of overlap), at most `max_days` back; on the
+    very first run, `first_days` back so the catalyst agent has its 10-day window."""
     row = conn.execute("SELECT MAX(retrieved_at) FROM records WHERE category = 'news'").fetchone()
-    floor = now - timedelta(days=max_days)
     if row and row[0]:
+        floor = now - timedelta(days=max_days)
         return max(floor, datetime.fromisoformat(row[0]) - timedelta(hours=1))
-    return floor
+    return now - timedelta(days=first_days)

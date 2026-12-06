@@ -36,7 +36,7 @@ def research(
     tech = agents.technical_analyst(conn, ticker, d)
     price = tech.metrics.get("close")
     stock = agents.stock_analyst(conn, ticker, d, price)
-    cat = agents.catalyst_analyst(conn, ticker, d)
+    cat = agents.catalyst_analyst(conn, ticker, d, until=now)
     hist = agents.history_analyst(conn, ticker, d, tech.metrics.get("features") or {})
     val = agents.validation_analyst(conn, strategy)
     reports = [reg, tech, stock, cat, hist, val]
