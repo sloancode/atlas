@@ -10,6 +10,7 @@ backtest test the swing strategies (train/validation/test + walk-forward)
 research run every research agent on one ticker (research only, never trades)
 scan     find stocks matching the strategies' entry rules, research the top ones
 journal  score predictions that are due, update the simulated paper ledger, show accuracy
+daily    the whole after-close run: ingest, scan, research, journal, reports, backup
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from datetime import date, timedelta
 
 from app.brain import (
     activity,
+    automation,
     db,
     journal,
     notes,
@@ -50,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
             "research",
             "scan",
             "journal",
+            "daily",
         ],
     )
     p.add_argument(
@@ -154,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:  # noqa: BLE001 - weekday fallback for the date
                 broker = None
             day = research.last_close_day(broker)
-            out = _research(conn, ticker, day, args.strategy)
+            out = research.research_and_record(conn, ticker, day, args.strategy)
             print(f"{ticker} as of {day}: {out['conclusion'].replace('_', ' ').upper()}")
             print("  " + " ".join(out["review"]["reasons"]))
             for d in out["review"]["disagreements"]:
@@ -197,15 +200,29 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"researching the top {len(top)}:")
             day = date.fromisoformat(res["day"])
             for c in top:
-                out = _research(conn, c["ticker"], day, c["best_strategy"])
+                out = research.research_and_record(conn, c["ticker"], day, c["best_strategy"])
                 print(
                     f"  {c['ticker']:6} {out['conclusion'].replace('_', ' ')}"
-                    f" ({c['best_strategy']})"
+                    f" ({c['best_strategy']}): {' '.join(out['review']['reasons'])}"
                 )
                 if cfg.vault_dir is not None:
                     research.write_note(cfg.vault_dir, out)
             activity.record(conn, "scan", res["day"], f"{len(res['candidates'])} matches")
             return 0
+        if args.command == "daily":
+            try:
+                broker = pipeline.broker_from_env()
+            except Exception:  # noqa: BLE001 - steps that need Alpaca will say so
+                broker = None
+            out = automation.run_daily(
+                conn,
+                broker,
+                cfg.vault_dir,
+                cfg.db_path,
+                progress=lambda m: print(m, file=sys.stderr, flush=True),
+            )
+            print(json.dumps(out, indent=2, default=str))
+            return 0 if all(v == "ok" for v in out["steps"].values()) else 1
         if args.command == "journal":
             out = journal.review(conn)
             p, led, cal = out["predictions"], out["ledger"], out["calibration"]
@@ -262,22 +279,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         conn.close()
-
-
-def _research(conn, ticker: str, day: date, strategy: str | None) -> dict:
-    """Research with the simulated ledger's positions and drawdown, then write it down."""
-    led = journal.ledger(conn)
-    out = research.research(
-        conn,
-        ticker,
-        day,
-        strategy=strategy,
-        equity=led["equity"],
-        positions=led["positions"],
-        drawdown_pct=led["drawdown_pct"],
-    )
-    out["journal_id"] = journal.record(conn, out)
-    return out
 
 
 if __name__ == "__main__":

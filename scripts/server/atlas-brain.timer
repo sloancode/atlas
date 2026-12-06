@@ -1,0 +1,13 @@
+# Installed by scripts/server/install-units.sh; switched on with `atlas-bot daily on`.
+# Runs after the US close on weekdays (New York time). Persistent: a missed run (server off)
+# happens at the next boot.
+[Unit]
+Description=ATLAS Trading Brain: daily research run after the US close
+
+[Timer]
+OnCalendar=Mon..Fri 17:45 America/New_York
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

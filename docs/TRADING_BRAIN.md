@@ -25,7 +25,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | 7. Swing backtester and validation | done |
 | 6. Research agents and independent risk layer | done |
 | 8. Opportunity scanner, trade journal, prediction tracking, simulated paper ledger | done |
-| 9. Daily, weekly, monthly reports and dashboards | planned |
+| 9. Daily, weekly, monthly reports, dashboard, daily timer | done |
 | 10-11. Evaluation and paper validation | planned |
 
 ## Operating modes (`ATLAS_BRAIN_MODE`)
@@ -82,6 +82,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain research NVDA  # every research agent on one stock (--strategy breakout)
 .venv/bin/python -m app.brain scan     # entry-rule matches today; researches the top 5 (--limit 5)
 .venv/bin/python -m app.brain journal  # score due predictions, run the simulated ledger, accuracy
+.venv/bin/python -m app.brain daily    # everything above in order, plus reports and a backup
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -211,6 +212,25 @@ its facts (with numbers and dates), its interpretation, its warnings, and the da
   risk checks (sector, correlation and the 15% drawdown stop).
 - Notes: `06-Performance/Prediction-Accuracy/Prediction accuracy.md` and
   `05-Trade-Intelligence/Trade-Journal/Paper ledger.md`.
+
+## Reports and the daily run (phase 9)
+
+`app/brain/reports.py`, `automation.py`, `scripts/server/atlas-brain.{service,timer}`.
+
+- **Daily run** (`daily`): ingest, scan, research the top 5 into the journal, score due
+  predictions and run the simulated ledger, write the notes, back up the database. Each step
+  is isolated (one failing is logged, the rest still run) and logged one line per run in
+  `10-System-Logs/Automation-Logs/`.
+- **Timer:** installed with the other units but OFF until the owner runs `atlas-bot daily on`.
+  It runs weekdays at 5:45 PM New York time (`Persistent=true`: a missed run happens at the
+  next boot). `atlas-bot daily` shows the next run and the last output; `atlas-bot daily now`
+  starts one; `atlas-bot daily off` stops them.
+- **Notes:** a daily briefing (`01-Market-Intelligence/Daily-Market-Briefings/`: market regime,
+  matches, ideas and verdicts, journal, data freshness and failures, free-source call counts),
+  a weekly review on Fridays and a monthly review in the first week of the next month
+  (`06-Performance/`: predictions by strategy, regime and verdict; calibration), and
+  `09-Dashboards/Dashboard.md`. Patterns need 30+ scored predictions in a group before they
+  mean anything, and any strategy or risk change still needs the owner's approval.
 
 ## Swing backtester and validation (phase 7)
 

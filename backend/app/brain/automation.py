@@ -1,0 +1,116 @@
+"""The daily research run, after the US close (systemd timer `atlas-brain.timer`).
+
+    ingest -> scan (research the top 5, written into the journal) -> journal review
+    -> daily briefing (+ weekly review on Fridays, monthly review once a month) -> dashboard
+    -> database backup
+
+Each step is isolated: one failing (a source down) is logged and the rest still run. Research
+only: nothing here sends orders, changes the trading bot, or changes any limit.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from app.brain import activity, db, journal, notes, pipeline, reports, research, scanner
+from app.brain.db import utcnow
+
+SCAN_RESEARCH = 5
+
+
+def run_daily(
+    conn: sqlite3.Connection,
+    broker,
+    vault: Path | None,
+    db_path: Path,
+    now: datetime | None = None,
+    steps: tuple[str, ...] = pipeline.STEPS,
+    progress=None,
+) -> dict[str, Any]:
+    now = now or utcnow()
+    say = progress or (lambda m: None)
+    out: dict[str, Any] = {"at": now.isoformat(timespec="seconds"), "steps": {}}
+
+    def step(name: str, fn):
+        say(f"{name}: running...")
+        try:
+            res = fn()
+            out["steps"][name] = "ok"
+            say(f"{name}: ok")
+            return res
+        except Exception as exc:  # noqa: BLE001 - isolate every step
+            out["steps"][name] = f"failed: {type(exc).__name__}: {exc}"
+            activity.record(conn, "automation", name, out["steps"][name], level="error", now=now)
+            say(f"{name}: FAILED {exc}")
+            return None
+
+    ingest = step("ingest", lambda: pipeline.run(conn, broker, steps, now=now))
+    scan = step("scan", lambda: scanner.scan(conn))
+    day = (
+        scan["day"] if scan and "day" in scan else research.last_close_day(broker, now).isoformat()
+    )
+    out["day"] = day
+
+    def research_top():
+        if not scan or "candidates" not in scan:
+            return []
+        done = []
+        for c in scan["candidates"][:SCAN_RESEARCH]:
+            res = research.research_and_record(
+                conn, c["ticker"], date.fromisoformat(day), c["best_strategy"], now
+            )
+            if vault is not None:
+                research.write_note(vault, res)
+            done.append({"ticker": c["ticker"], "conclusion": res["conclusion"]})
+        return done
+
+    out["researched"] = step("research", research_top) or []
+    review = step("journal", lambda: journal.review(conn, now))
+
+    def write_notes():
+        if vault is None:
+            return []
+        paths = []
+        if scan and "candidates" in scan:
+            paths.append(scanner.write_note(vault, scan, now))
+        if review:
+            paths += journal.write_notes(vault, review, now)
+        paths.append(
+            reports.write(vault, *reports.daily(conn, day, now, scan, review, ingest), now)
+        )
+        d = date.fromisoformat(day)
+        if d.weekday() == 4:  # Friday close
+            paths.append(reports.write(vault, *reports.weekly(conn, day, now), now))
+        prev_month = d.replace(day=1) - timedelta(days=1)
+        month = prev_month.strftime("%Y-%m")
+        rel = f"06-Performance/Monthly-Performance/{month} monthly review.md"
+        if d.day <= 7 and not notes.resolve(vault, rel).exists():
+            paths.append(reports.write(vault, *reports.monthly(conn, month, now), now))
+        paths.append(reports.write(vault, *reports.dashboard(conn, day, now), now))
+        return paths
+
+    out["notes"] = step("reports", write_notes) or []
+    out["backup"] = str(step("backup", lambda: db.backup(conn, db_path.parent / "brain-backups")))
+    failed = [k for k, v in out["steps"].items() if v != "ok"]
+    activity.record(
+        conn,
+        "automation",
+        "daily",
+        f"day {day}; failed: {failed or 'none'}",
+        level="warning" if failed else "info",
+        now=now,
+    )
+    if vault is not None:
+        notes.append(
+            vault,
+            f"10-System-Logs/Automation-Logs/{day[:7]} automation log.md",
+            [
+                f"- {out['at']} daily run for {day}: "
+                + ", ".join(f"{k} {v}" for k, v in out["steps"].items())
+            ],
+            header="# Automation log\n\n*One line per daily run (newest last).*\n",
+        )
+    return out

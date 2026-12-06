@@ -675,7 +675,8 @@ def reviewer(reports: list[Report]) -> dict[str, Any]:
     reasons = []
     if by.get("risk") and by["risk"].stance == "rejected":
         conclusion = "rejected"
-        reasons.append("the risk check rejected it")
+        why = [f[len("Rejected: ") :] for f in by["risk"].findings if f.startswith("Rejected: ")]
+        reasons.append("the risk check rejected it" + (f" ({'; '.join(why)})" if why else ""))
     elif by.get("technical") is None or by["technical"].stance == "unavailable":
         conclusion = "insufficient_evidence"
         reasons.append("no usable price data")
@@ -691,10 +692,15 @@ def reviewer(reports: list[Report]) -> dict[str, Any]:
         )
     elif len(groups) >= 1 and len(against) <= 1:
         conclusion = "watchlist"
-        reasons.append("some support, but not enough independent, validated evidence")
+        reasons.append(
+            "some support, but not enough independent, validated evidence"
+            + (f" ({against[0]} argues against)" if against else "")
+        )
     else:
         conclusion = "insufficient_evidence" if not against else "rejected"
-        reasons.append("evidence is missing or points the other way")
+        reasons.append(
+            f"{', '.join(against)} argue against it" if against else "no supporting evidence"
+        )
     if (
         by.get("validation")
         and by["validation"].stance != "supportive"

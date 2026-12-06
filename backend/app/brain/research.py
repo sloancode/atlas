@@ -13,7 +13,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from app.brain import agents, market_data, memory, notes, risk
+from app.brain import agents, journal, market_data, memory, notes, risk
 from app.brain.db import utcnow
 
 MODEL_VERSION = "rules-v1"  # no language model; bump when agent rules change
@@ -131,6 +131,30 @@ def write_note(root: Path, result: dict[str, Any]) -> str:
     rel = f"02-Company-Research/Company-Profiles/{name}"
     notes.write(root, rel, props, body, once=True)
     return rel
+
+
+def research_and_record(
+    conn: sqlite3.Connection,
+    ticker: str,
+    day: date,
+    strategy: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Research with the simulated ledger's equity, positions and drawdown, then write the
+    idea and its predictions into the journal."""
+    led = journal.ledger(conn)
+    out = research(
+        conn,
+        ticker,
+        day,
+        strategy=strategy,
+        equity=led["equity"],
+        positions=led["positions"],
+        now=now,
+        drawdown_pct=led["drawdown_pct"],
+    )
+    out["journal_id"] = journal.record(conn, out, now)
+    return out
 
 
 def last_close_day(broker=None, now: datetime | None = None) -> date:
