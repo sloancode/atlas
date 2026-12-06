@@ -1,0 +1,398 @@
+"""SEC EDGAR: company numbers as filed, filing events, and insider trades. Free, no key.
+
+The SEC requires a User-Agent with a name and email: ATLAS_BRAIN_SEC_USER_AGENT (research
+only; the trading bot's own SEC_USER_AGENT is separate, so setting this can't change trading).
+Without it every SEC step reports "unavailable". The SEC allows 10 requests a second; this
+module stays well under that (one request every 0.25 s) and caches answers.
+
+    fundamentals   XBRL company facts: revenue, earnings, cash flow, debt, equity, shares.
+                   Each value keeps its `filed` date, so research can ask "what was known
+                   on day X" (point in time) instead of using later restated numbers.
+    filings        recent 8-K / 10-Q / 10-K filings as memory records (evidence "verified":
+                   the company's own filing); 8-K item 2.02 = an earnings release.
+    insider        Form 4 trades: who, role, buy or sell (code P / S), shares, price.
+
+Remote XML is read with small regexes for the few fields needed; it never reaches an XML
+parser, and nothing in a filing is ever followed as an instruction.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from app.brain import memory
+from app.brain.db import iso, utcnow
+from app.brain.fetch import Fetcher, FetchError
+
+TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
+SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
+ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}"
+FILING_INDEX = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/"
+
+CONCEPTS = (
+    "Revenues",
+    "RevenueFromContractWithCustomerExcludingAssessedTax",
+    "GrossProfit",
+    "OperatingIncomeLoss",
+    "NetIncomeLoss",
+    "EarningsPerShareDiluted",
+    "NetCashProvidedByUsedInOperatingActivities",
+    "PaymentsToAcquirePropertyPlantAndEquipment",
+    "CashAndCashEquivalentsAtCarryingValue",
+    "LongTermDebtNoncurrent",
+    "LongTermDebt",
+    "StockholdersEquity",
+    "WeightedAverageNumberOfDilutedSharesOutstanding",
+)
+FORMS_AS_EVENTS = ("8-K", "10-Q", "10-K", "6-K", "20-F")
+ROLE_ORDER = ("CEO", "CFO", "Officer", "Director", "10% owner", "Other")
+
+
+class SecUnavailable(RuntimeError):
+    pass
+
+
+def user_agent() -> str:
+    ua = os.environ.get("ATLAS_BRAIN_SEC_USER_AGENT", "").strip()
+    if not ua or "@" not in ua:
+        raise SecUnavailable(
+            "SEC data unavailable: set ATLAS_BRAIN_SEC_USER_AGENT to 'Your Name you@email'"
+        )
+    return ua
+
+
+def fetcher(conn: sqlite3.Connection, **kw) -> Fetcher:
+    return Fetcher(conn, "sec", user_agent=user_agent(), min_interval=0.25, **kw)
+
+
+def register_source(conn: sqlite3.Connection) -> None:
+    memory.add_source(
+        conn, "sec_edgar", "SEC EDGAR", "filing", url="https://www.sec.gov/edgar", reliability=0.95
+    )
+
+
+def ticker_map(f: Fetcher) -> dict[str, int]:
+    """{"AAPL": 320193, ...}. Alpaca writes BRK.B; the SEC writes BRK-B: both are mapped."""
+    data = json.loads(f.text(TICKERS_URL, ttl=7 * 86400))
+    out: dict[str, int] = {}
+    for row in data.values():
+        t = str(row.get("ticker", "")).upper()
+        if t and row.get("cik_str"):
+            out[t] = int(row["cik_str"])
+            out[t.replace("-", ".")] = int(row["cik_str"])
+    return out
+
+
+# ---------- fundamentals ----------
+
+
+def parse_facts(data: dict, ticker: str, now: datetime) -> list[tuple]:
+    cik = int(data.get("cik") or 0)
+    gaap = (data.get("facts") or {}).get("us-gaap") or {}
+    rows = []
+    for concept in CONCEPTS:
+        units = (gaap.get(concept) or {}).get("units") or {}
+        for unit, items in units.items():
+            for it in items:
+                try:
+                    val = float(it["val"])
+                    end, filed, accn, form = it["end"], it["filed"], it["accn"], it["form"]
+                    date.fromisoformat(end)
+                    date.fromisoformat(filed)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                rows.append(
+                    (
+                        cik,
+                        ticker.upper(),
+                        concept,
+                        unit,
+                        it.get("start"),
+                        end,
+                        it.get("fy"),
+                        it.get("fp"),
+                        form,
+                        filed,
+                        accn,
+                        val,
+                        iso(now),
+                    )
+                )
+    return rows
+
+
+def update_fundamentals(
+    conn: sqlite3.Connection, f: Fetcher, tickers: Iterable[str], now: datetime | None = None
+) -> dict[str, Any]:
+    now = now or utcnow()
+    cmap = ticker_map(f)
+    added, errors, missing = 0, [], []
+    for t in tickers:
+        cik = cmap.get(t.upper())
+        if not cik:
+            missing.append(t)
+            continue
+        try:
+            data = json.loads(f.text(FACTS_URL.format(cik=cik), ttl=7 * 86400))
+        except (FetchError, ValueError) as exc:
+            errors.append(f"{t}: {exc}")
+            continue
+        rows = parse_facts(data, t, now)
+        before = conn.total_changes
+        with conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO fundamentals (cik, ticker, concept, unit, period_start,"
+                " period_end, fiscal_year, fiscal_period, form, filed, accession, value,"
+                " fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                rows,
+            )
+        added += conn.total_changes - before
+    return {"added": added, "errors": errors, "not_at_sec": missing}
+
+
+def known_on(
+    conn: sqlite3.Connection, ticker: str, concept: str, day: str, quarterly: bool = True
+) -> list[dict[str, Any]]:
+    """Values of a concept that had been FILED by `day` (point in time), newest period first.
+    For each period only the latest filing known on that day counts (restatements later
+    than `day` are ignored)."""
+    dur = "AND fiscal_period != 'FY'" if quarterly else "AND fiscal_period = 'FY'"
+    rows = conn.execute(
+        f"SELECT period_start, period_end, fiscal_period, form, filed, value, unit "  # noqa: S608
+        f"FROM fundamentals WHERE ticker = ? AND concept = ? AND filed <= ? {dur} "
+        f"ORDER BY period_end DESC, filed DESC",
+        (ticker.upper(), concept, day),
+    ).fetchall()
+    seen, out = set(), []
+    for r in rows:
+        key = (r["period_start"], r["period_end"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(dict(r))
+    return out
+
+
+# ---------- filings as memory records ----------
+
+
+def recent_filings(sub: dict) -> list[dict[str, Any]]:
+    rec = ((sub.get("filings") or {}).get("recent")) or {}
+    keys = ("accessionNumber", "filingDate", "form", "primaryDocument", "items", "reportDate")
+    cols = [rec.get(k) or [] for k in keys]
+    n = min(len(c) for c in cols[:4]) if all(cols[:4]) else 0
+    out = []
+    for i in range(n):
+        out.append({k: (c[i] if i < len(c) else "") for k, c in zip(keys, cols, strict=False)})
+    return out
+
+
+def update_filings(
+    conn: sqlite3.Connection,
+    f: Fetcher,
+    tickers: Iterable[str],
+    days: int = 30,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """New 8-K/10-Q/10-K filings (last `days`) as records; Form 4 trades into insider_trades."""
+    now = now or utcnow()
+    register_source(conn)
+    cmap = ticker_map(f)
+    since = (now - timedelta(days=days)).date().isoformat()
+    new_records, insider_rows, errors = 0, 0, []
+    for t in tickers:
+        cik = cmap.get(t.upper())
+        if not cik:
+            continue
+        try:
+            sub = json.loads(f.text(SUBMISSIONS_URL.format(cik=cik), ttl=12 * 3600))
+        except (FetchError, ValueError) as exc:
+            errors.append(f"{t}: {exc}")
+            continue
+        for fl in recent_filings(sub):
+            if fl["filingDate"] < since:
+                continue
+            acc = fl["accessionNumber"].replace("-", "")
+            if fl["form"] in FORMS_AS_EVENTS:
+                new_records += _filing_record(conn, t, cik, fl, acc, now)
+            elif fl["form"] == "4":
+                insider_rows += _form4(conn, f, t, cik, fl, acc, now, errors)
+    return {"new_records": new_records, "insider_rows": insider_rows, "errors": errors[:20]}
+
+
+def _filing_record(conn, ticker: str, cik: int, fl: dict, acc: str, now: datetime) -> int:
+    items = str(fl.get("items") or "")
+    is_earnings = fl["form"] == "8-K" and "2.02" in items
+    title = f"{ticker} filed {fl['form']}" + (f" (items {items})" if items else "")
+    if is_earnings:
+        title += ": earnings release"
+    published = datetime.fromisoformat(fl["filingDate"] + "T21:00:00+00:00")
+    rec = memory.NewRecord(
+        category="filing",
+        title=title,
+        ticker=ticker,
+        market="us_equities",
+        event_type="earnings" if is_earnings else fl["form"].lower(),
+        source_id="sec_edgar",
+        source_url=FILING_INDEX.format(cik=cik, acc=acc),
+        published_at=min(published, now),
+        retrieved_at=now,
+        evidence="verified",
+        story_key=f"sec:{acc}:{ticker.upper()}",
+        tags=["filing", fl["form"]],
+        meta={
+            "accession": fl["accessionNumber"],
+            "items": items,
+            "report_date": fl.get("reportDate"),
+            "time_note": "filing day only; time unknown",
+        },
+    )
+    _, created = memory.add(conn, rec, now=now)
+    return int(created)
+
+
+# ---------- Form 4 ----------
+
+_TXN = re.compile(r"<nonDerivativeTransaction>(.*?)</nonDerivativeTransaction>", re.S)
+
+
+def _val(block: str, *path: str) -> str:
+    for tag in path:
+        m = re.search(rf"<{tag}>(.*?)</{tag}>", block, re.S)
+        if not m:
+            return ""
+        block = m.group(1)
+    v = re.search(r"<value>(.*?)</value>", block, re.S)
+    return (v.group(1) if v else block).strip()
+
+
+def _role(xml: str) -> str:
+    title = _val(xml, "reportingOwnerRelationship", "officerTitle").upper()
+    if "CHIEF EXECUTIVE" in title or re.search(r"\bCEO\b", title):
+        return "CEO"
+    if "CHIEF FINANCIAL" in title or re.search(r"\bCFO\b", title):
+        return "CFO"
+    rel = re.search(r"<reportingOwnerRelationship>(.*?)</reportingOwnerRelationship>", xml, re.S)
+    rel_text = rel.group(1) if rel else ""
+
+    def flag(tag: str) -> bool:
+        m = re.search(rf"<{tag}>\s*(1|true)\s*</{tag}>", rel_text, re.I)
+        return bool(m)
+
+    if flag("isOfficer"):
+        return "Officer"
+    if flag("isDirector"):
+        return "Director"
+    if flag("isTenPercentOwner"):
+        return "10% owner"
+    return "Other"
+
+
+def parse_form4(xml: str) -> list[dict[str, Any]]:
+    """Non-derivative transactions: owner, role, date, code, shares, price, acquired."""
+    if "<ownershipDocument" not in xml[:5000]:
+        raise FetchError("not a Form 4 document")
+    owner = re.sub(r"<[^>]+>", "", _val(xml, "reportingOwner", "rptOwnerName"))[:120]
+    role = _role(xml)
+    out = []
+    for i, block in enumerate(_TXN.findall(xml)):
+        try:
+            shares = float(_val(block, "transactionAmounts", "transactionShares"))
+            day = _val(block, "transactionDate")[:10]
+            date.fromisoformat(day)
+        except ValueError:
+            continue
+        price_raw = _val(block, "transactionAmounts", "transactionPricePerShare")
+        try:
+            price = float(price_raw) if price_raw else None
+        except ValueError:
+            price = None
+        code = _val(block, "transactionCoding", "transactionCode")[:2]
+        ad = _val(block, "transactionAmounts", "transactionAcquiredDisposedCode")
+        out.append(
+            {
+                "line": i,
+                "owner": owner or "unknown",
+                "role": role,
+                "date": day,
+                "code": code or "?",
+                "shares": shares,
+                "price": price,
+                "acquired": 1 if ad == "A" else 0,
+            }
+        )
+    return out
+
+
+def _form4(
+    conn, f: Fetcher, ticker: str, cik: int, fl: dict, acc: str, now: datetime, errors: list[str]
+) -> int:
+    if conn.execute(
+        "SELECT 1 FROM insider_trades WHERE accession = ? LIMIT 1", (fl["accessionNumber"],)
+    ).fetchone():
+        return 0
+    doc = str(fl.get("primaryDocument") or "")
+    doc = doc.split("/")[-1]  # "xslF345X05/form4.xml" is the styled view; the raw XML is form4.xml
+    if not doc.endswith(".xml"):
+        return 0
+    url = ARCHIVE_URL.format(cik=cik, acc=acc, doc=doc)
+    try:
+        txns = parse_form4(f.text(url, ttl=30 * 86400))
+    except FetchError as exc:
+        errors.append(f"{ticker} form 4: {exc}")
+        return 0
+    rows = [
+        (
+            fl["accessionNumber"],
+            t["line"],
+            ticker.upper(),
+            t["owner"],
+            t["role"],
+            t["date"],
+            t["code"],
+            t["shares"],
+            t["price"],
+            t["acquired"],
+            fl["filingDate"],
+            url,
+            iso(now),
+        )
+        for t in txns
+    ]
+    with conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO insider_trades (accession, line, ticker, owner, role,"
+            " trade_date, code, shares, price, acquired, filed, url, fetched_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
+    return len(rows)
+
+
+def insider_summary(
+    conn: sqlite3.Connection, ticker: str, day: str, days: int = 90
+) -> dict[str, Any]:
+    """Open-market buys (P) and sales (S) FILED in the `days` before `day` (point in time)."""
+    start = (date.fromisoformat(day) - timedelta(days=days)).isoformat()
+    rows = conn.execute(
+        "SELECT code, COUNT(DISTINCT owner) AS people, SUM(shares * COALESCE(price, 0)) AS usd"
+        " FROM insider_trades WHERE ticker = ? AND filed > ? AND filed <= ? AND code IN ('P','S')"
+        " GROUP BY code",
+        (ticker.upper(), start, day),
+    ).fetchall()
+    by = {r["code"]: dict(r) for r in rows}
+    return {
+        "buyers": (by.get("P") or {}).get("people", 0),
+        "buy_usd": round((by.get("P") or {}).get("usd") or 0.0, 2),
+        "sellers": (by.get("S") or {}).get("people", 0),
+        "sell_usd": round((by.get("S") or {}).get("usd") or 0.0, 2),
+        "window_days": days,
+        "note": "open-market trades only (codes P and S); awards and option exercises excluded",
+    }

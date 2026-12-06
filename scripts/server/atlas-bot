@@ -19,6 +19,10 @@ case "${1:-help}" in
   scorecard) sudo bash -c "set -a; . /etc/atlas/atlas.env; set +a; cd '$ROOT/backend' && .venv/bin/python -m app.services.trading.scorecard --paper" ;;
   predict)  sudo bash -c "set -a; . /etc/atlas/atlas.env; set +a; export HOME='$HOME_DIR'; cd '$ROOT/backend' && .venv/bin/python -m app.services.trading.prediction --paper" ;;
   vault)    bash "$ROOT/scripts/server/vault-setup.sh" "${@:2}" ;;
+  brain)    # research side (Trading Brain): runs as the bot's user so files stay theirs
+            ARGS="$(printf ' %q' "${@:2}")"
+            sudo bash -c "set -a; . /etc/atlas/atlas.env; set +a; cd '$ROOT/backend' && \
+              exec runuser -u '$OWNER' -- .venv/bin/python -m app.brain$ARGS" ;;
   reports)  ls -1 "$HOME_DIR/.cache/atlas/reports" 2>/dev/null | tail -14 ;;
   *) cat <<'HELP'
 atlas-bot logs       watch the bot live (Ctrl+C to stop watching)
@@ -33,6 +37,9 @@ atlas-bot scorecard  win rate, avg win vs loss, drawdown, vs holding SPY
 atlas-bot predict    prediction markets: what Alpaca sends back, the strategy's money and results
 atlas-bot vault      connect the bot to your Obsidian vault (one time, see docs/OBSIDIAN.md)
 atlas-bot reports    list the daily full reports (~/.cache/atlas/reports)
+atlas-bot brain status   research memory: mode, files, record counts, API calls
+atlas-bot brain ingest   download today's research data (prices, news, macro, SEC)
+atlas-bot brain search "words" --ticker NVDA   look something up in the research memory
 HELP
   ;;
 esac
