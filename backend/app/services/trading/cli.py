@@ -266,6 +266,7 @@ def state_from_responses(
             _f(o.get("qty")),
             _f(o.get("stop_price")),
             o.get("client_order_id"),
+            str(o.get("status") or "new").lower(),
         )
         for o in _flatten_orders(_list(open_orders, "orders", "result"))
         if not _event_contract(o)

@@ -64,6 +64,7 @@ class OpenOrder:
     qty: float | None
     stop_price: float | None = None
     client_order_id: str | None = None
+    status: str = "new"
 
 
 @dataclass
@@ -401,7 +402,20 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
 
     pending_entries = {o.symbol for o in st.open_orders if is_entry(o.client_order_id)}
 
+    def cancel_pending(sym: str) -> bool:
+        """An earlier cancel of this symbol's orders hasn't finished (outside market hours
+        Alpaca holds it until the open). Its shares stay reserved, so a new sell or stop would
+        be refused: wait for the cancel instead of retrying every cycle."""
+        if any(o.status == "pending_cancel" for o in by_symbol.get(sym, [])):
+            plan.skipped.append(
+                {"symbol": sym, "reason": "waiting for Alpaca to finish canceling its old orders"}
+            )
+            return True
+        return False
+
     def close(p: Position, reason: str) -> None:
+        if cancel_pending(p.symbol):
+            return
         for o in by_symbol.get(p.symbol, []):
             plan.actions.append(
                 Action("cancel", p.symbol, "free shares held by open orders", order_id=o.id)
@@ -497,6 +511,8 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         if p.current_price >= target if long else p.current_price <= target:
             close(p, f"no stop and already past its {move * 100:g}% profit target")
             exiting.add(sym)
+            continue
+        if cancel_pending(sym):
             continue
         for o in by_symbol.get(sym, []):
             plan.actions.append(Action("cancel", sym, "replace with a full stop", order_id=o.id))
