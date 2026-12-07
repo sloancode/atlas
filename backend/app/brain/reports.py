@@ -303,7 +303,7 @@ def dashboard(conn: sqlite3.Connection, day: str, now: datetime) -> tuple[str, d
         f"- Simulated ledger: ${led['equity']:,}, drawdown {led['drawdown_pct']}%, "
         f"{len(led['open'])} open, {led['closed_trades']} closed",
         "",
-        "Links: [[Prediction accuracy]] · [[Paper ledger]] · "
+        "Links: [[Master Dashboard]] · [[Prediction accuracy]] · [[Paper ledger]] · "
         "[[Strategy performance]] · [[Paper readiness]] · [[Risk management]]",
     ]
     return "09-Dashboards/Dashboard.md", {"kind": "dashboard"}, "\n".join(lines)

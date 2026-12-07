@@ -107,6 +107,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain memory NVDA   # what memory retrieves before researching NVDA, and why
 .venv/bin/python -m app.brain quality NVDA  # label NVDA's recent news; without a ticker: the 30-day report
 .venv/bin/python -m app.brain portfolio     # stress tests: research ledger + live paper account (read only)
+.venv/bin/python -m app.brain dashboards    # rewrite the Master, Strategy and System dashboards
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -473,6 +474,24 @@ never promotes anything.
 - **Stored** append-only in `portfolio_risk`; dashboard `09-Dashboards/Portfolio risk.md`.
 - **Limits of the method.** Betas and volatility come from the past and understate crashes
   when correlations jump; earnings dates are estimates; options and crypto aren't covered.
+
+## Dashboards (phase 2-I)
+
+`app/brain/dashboards.py`, rewritten by every daily run and by `dashboards`. Every number is
+read from stored records; where there are none the page says so instead of estimating.
+
+- **Master Dashboard** (`09-Dashboards/Master Dashboard.md`): "Needs attention" (portfolio
+  limits broken, Claude off or near a cap, missing or stale prices, a daily run with failed
+  steps, database check problems, a strategy waiting for the owner's decision), then one row
+  per area (forecasts, strategies, simulated ledger, research and live risk, Claude spending,
+  news quality, system) linking to its detailed page.
+- **Intelligence Dashboard**: forecast accuracy, from `truth.py` (phase 2-B).
+- **Strategy Dashboard**: per strategy, the latest test-period backtest (return, Sharpe vs
+  SPY, trades, drawdown, verdict), its promotion stage, and how its scan forecasts actually
+  did (count, direction right, average trade), with "too few" under 30.
+- **System Dashboard**: data freshness (prices, news, filings, macro, short interest), outside
+  service calls and failures over 7 days, errors over 7 days, the last daily run, database
+  size, schema, integrity check, row counts, meaning-search coverage and backups.
 
 ## Swing backtester and validation (phase 7)
 
