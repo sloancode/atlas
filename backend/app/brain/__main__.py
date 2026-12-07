@@ -33,6 +33,7 @@ from app.brain import (
     llm,
     notes,
     pipeline,
+    portfolio,
     promotion,
     quality,
     research,
@@ -70,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
             "promote",
             "memory",
             "quality",
+            "portfolio",
         ],
     )
     p.add_argument(
@@ -475,6 +477,40 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({k: v for k, v in rep.items() if k != "by_source"}, indent=2))
             if cfg.vault_dir is not None:
                 print(f"note: {quality.write_dashboard(cfg.vault_dir, conn)}")
+            return 0
+        if args.command == "portfolio":
+            try:
+                broker = pipeline.broker_from_env()
+            except Exception:  # noqa: BLE001 - research ledger still works without keys
+                broker = None
+            day = research.last_close_day(broker).isoformat()
+            res = portfolio.run(conn, broker, day)
+            for scope in ("research", "live"):
+                a = res.get(scope)
+                if not a:
+                    continue
+                sc = a.get("scenarios", {})
+                print(
+                    f"{scope}: equity ${a['equity']:,.0f}, {a['positions']} positions, "
+                    f"exposure {json.dumps(a['exposure'])}"
+                )
+                for k in (
+                    "market_shock",
+                    "sector_shock",
+                    "event_concentration",
+                    "volatility",
+                    "gap_all",
+                ):
+                    if k in sc:
+                        print(f"  {k}: {json.dumps(sc[k])}")
+                for b in a["breaches"]:
+                    print(f"  OVER LIMIT: {b}")
+                for w in a["warnings"]:
+                    print(f"  note: {w}")
+            if "live_error" in res:
+                print(f"live account: unavailable ({res['live_error']})")
+            if cfg.vault_dir is not None:
+                print(f"note: {portfolio.write_dashboard(cfg.vault_dir, conn)}")
             return 0
         if args.command == "memory":
             arg = (args.text or "").strip()

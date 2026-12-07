@@ -31,6 +31,7 @@ from app.brain import (
     macro,
     market_data,
     memory,
+    portfolio,
     quality,
     retrieval,
     risk,
@@ -724,8 +725,21 @@ def risk_analyst(
     chk = risk.check(
         proposal, bars, expected_day, equity, positions, pos_bars, nxt, known, drawdown_pct, limits
     )
+    # whole-book stress tests: independent of confidence, and only ever add rejections
+    port = None
+    if chk.size.get("value"):
+        port = portfolio.pretrade(
+            conn, positions, equity, str(expected_day), proposal.ticker, chk.size["value"]
+        )
+        chk.reasons += port["reasons"]
+        chk.flags += [f"portfolio: {w}" for w in port["warnings"]]
+        chk.passed = not chk.reasons
+        rep.data_used.append("portfolio stress tests")
     rep.metrics.update(
-        downside=chk.downside, size=chk.size, next_earnings_estimate=str(nxt) if nxt else None
+        downside=chk.downside,
+        size=chk.size,
+        next_earnings_estimate=str(nxt) if nxt else None,
+        portfolio={"before": port["before"], "after": port["after"]} if port else None,
     )
     rep.findings += [f"Rejected: {r}" for r in chk.reasons]
     rep.warnings += chk.flags

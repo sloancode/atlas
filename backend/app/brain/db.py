@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -42,6 +42,7 @@ APPEND_ONLY = (
     "adversarial_reviews",
     "strategy_stages",
     "record_quality",
+    "portfolio_risk",
 )
 
 SCHEMA = """
@@ -482,6 +483,20 @@ CREATE TABLE IF NOT EXISTS record_quality (
 CREATE INDEX IF NOT EXISTS record_quality_r ON record_quality(record_id);
 """
 
+SCHEMA_V10 = """
+-- Portfolio stress tests (market/sector shocks, events, volatility), one row per assessment.
+CREATE TABLE IF NOT EXISTS portfolio_risk (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('research', 'live')),
+    day TEXT NOT NULL,
+    equity REAL NOT NULL,
+    breaches TEXT NOT NULL DEFAULT '[]',
+    result TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS portfolio_risk_s ON portfolio_risk(scope, id);
+"""
+
 MIGRATIONS = {
     1: SCHEMA,
     2: SCHEMA_V2,
@@ -492,6 +507,7 @@ MIGRATIONS = {
     7: SCHEMA_V7,
     8: SCHEMA_V8,
     9: SCHEMA_V9,
+    10: SCHEMA_V10,
 }
 
 
