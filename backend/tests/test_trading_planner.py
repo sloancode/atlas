@@ -566,3 +566,18 @@ def test_live_rules_skip_leveraged_funds_and_use_wider_stops():
     live_dist = abs(live.take_profit_limit_price - live.stop_loss_stop_price)
     old_dist = abs(old.take_profit_limit_price - old.stop_loss_stop_price)
     assert live_dist > old_dist
+
+
+def test_close_waits_while_an_earlier_cancel_is_still_pending():
+    # Weekend: the bot asked Alpaca to cancel the old bracket; Alpaca holds the cancel until
+    # the open and keeps the shares reserved, so selling now would be refused every minute.
+    pos = [Position("AAA", 1, 100.0, 101.0, "long")]
+    legs = [
+        OpenOrder("tp", "AAA", "sell", "limit", 1, status="pending_cancel"),
+        OpenOrder("sl", "AAA", "sell", "stop", 1, 98.0, status="held"),
+    ]
+    plan = make_plan(state(positions=pos, open_orders=legs, news={"AAA": NewsScore(-2, "fraud")}))
+    assert [a for a in plan.actions if a.symbol == "AAA"] == []
+    assert {"symbol": "AAA", "reason": "waiting for Alpaca to finish canceling its old orders"} in (
+        plan.skipped
+    )

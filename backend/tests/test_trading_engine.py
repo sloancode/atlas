@@ -416,3 +416,6 @@ def test_refused_request_names_the_endpoint_and_reason():
         b.get(engine.ALPACA_PAPER_BASE_URL, "/v2/account")
     with pytest.raises(engine.EngineError, match=r"HTTP 403\): GET /v2/positions said 'sub"):
         b.get(engine.ALPACA_PAPER_BASE_URL, "/v2/positions")
+    # a refused ORDER fails only that order; the cycle goes on
+    ok, msg = b.submit({"symbol": "AAA", "qty": 1, "side": "sell"})
+    assert not ok and msg.startswith("HTTP 403")

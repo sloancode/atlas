@@ -98,7 +98,10 @@ class PaperBroker:
             except ValueError:
                 pass
             self._sleep(wait)
-        if resp.status_code in (401, 403):
+        # 401 is always the keys. A 403 on an order (POST/DELETE) is Alpaca refusing that one
+        # order (say, shares reserved by another order): submit()/cancel() report it and the
+        # rest of the cycle goes on. A 403 on reading data stops the cycle.
+        if resp.status_code == 401 or (resp.status_code == 403 and method == "GET"):
             try:
                 why = str(resp.json().get("message") or "")[:120]
             except ValueError:
