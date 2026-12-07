@@ -26,6 +26,7 @@ from app.brain import (
     activity,
     adversary,
     automation,
+    dashboards,
     db,
     embeddings,
     evaluate,
@@ -72,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
             "memory",
             "quality",
             "portfolio",
+            "dashboards",
         ],
     )
     p.add_argument(
@@ -477,6 +479,17 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({k: v for k, v in rep.items() if k != "by_source"}, indent=2))
             if cfg.vault_dir is not None:
                 print(f"note: {quality.write_dashboard(cfg.vault_dir, conn)}")
+            return 0
+        if args.command == "dashboards":
+            try:
+                broker = pipeline.broker_from_env()
+            except Exception:  # noqa: BLE001 - weekday fallback for the date
+                broker = None
+            day = research.last_close_day(broker).isoformat()
+            print(json.dumps(dashboards.summary(conn, day, cfg.db_path), indent=2, default=str))
+            if cfg.vault_dir is not None:
+                for path in dashboards.write_all(cfg.vault_dir, conn, day, cfg.db_path):
+                    print(f"note: {path}")
             return 0
         if args.command == "portfolio":
             try:
