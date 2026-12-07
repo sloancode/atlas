@@ -1,6 +1,7 @@
 """The daily research run, after the US close (systemd timer `atlas-brain.timer`).
 
-    ingest -> scan (research the top 5, written into the journal) -> journal review
+    ingest -> owner's Obsidian notes into memory -> scan (research the top 5, written into the
+    journal) -> journal review -> lessons from scored results
     -> daily briefing (+ weekly review on Fridays, monthly review once a month) -> dashboard
     -> database backup
 
@@ -23,6 +24,7 @@ from app.brain import (
     embeddings,
     evaluate,
     journal,
+    lessons,
     llm,
     notes,
     pipeline,
@@ -33,6 +35,7 @@ from app.brain import (
     research,
     scanner,
     truth,
+    vault_index,
 )
 from app.brain.db import utcnow
 
@@ -66,6 +69,9 @@ def run_daily(
             return None
 
     ingest = step("ingest", lambda: pipeline.run(conn, broker, steps, now=now))
+    vault_root = vault.parent if vault is not None else None
+    # the owner's own Obsidian notes become memory records (before embedding, so they get vectors)
+    out["owner_notes"] = step("owner_notes", lambda: vault_index.index(conn, vault_root, now))
     out["embed"] = step("embed", lambda: embeddings.index(conn, now=now))
     scan = step("scan", lambda: scanner.scan(conn))
     if scan and "candidates" in scan:
@@ -112,6 +118,7 @@ def run_daily(
     out["researched"] = step("research", research_top) or []
     review = step("journal", lambda: journal.review(conn, now))
     out["truth"] = step("truth", lambda: truth.score(conn, now))
+    learned = step("lessons", lambda: lessons.run(conn, vault_root, now))
     port = step("portfolio", lambda: portfolio.run(conn, broker, day, now))
     out["portfolio_breaches"] = (
         {k: v["breaches"] for k, v in port.items() if isinstance(v, dict)} if port else None
@@ -142,6 +149,8 @@ def run_daily(
         paths.append(reports.write(vault, *reports.dashboard(conn, day, now), now))
         paths.append(truth.write_dashboard(vault, truth.report(conn), now))
         paths.append(llm.write_note(vault, llm.status(conn, now), now))
+        if learned:
+            paths.append(lessons.write_note(vault, learned, now))
         paths.append(adversary.write_index(vault, conn, now))
         paths.append(promotion.write_board(vault, conn, now))
         paths.append(quality.write_dashboard(vault, conn, now))

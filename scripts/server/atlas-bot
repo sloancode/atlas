@@ -56,6 +56,8 @@ atlas-bot brain scan       find stocks matching the strategies today, research t
 atlas-bot brain journal    score predictions that are due, update the simulated paper ledger
 atlas-bot brain replay     test the research on past days: was "rejected" right?
 atlas-bot brain readiness  what still has to happen before real paper orders
+atlas-bot brain vault      read your Obsidian notes into the bot's memory now (shows which stocks each is about)
+atlas-bot brain lessons    rebuild the Lessons note from how predictions and trades turned out
 atlas-bot daily on   run the research steps by themselves every weekday after the close
 atlas-bot daily      when it runs next, and what the last run printed (off / now also work)
 HELP

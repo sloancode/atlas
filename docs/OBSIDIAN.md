@@ -10,6 +10,8 @@ so a deleted or broken note can never stop it from trading.
 | `Status.md` | bot (rewritten every cycle) | last cycle, equity, today's result, the strategy scorecard |
 | `Journal/<date>.md` | bot (adds lines) | every order placed, every failure, analyst rejections, prediction trades |
 | `Bot rules.md` | **you** | `## Never buy` tickers (no new trades in them) and `## Notes for the analyst` |
+| `My notes/` (or any note of yours) | **you** | anything: ideas, lessons, why you like or distrust a stock. The bot reads them (see "Your notes as the bot's second brain") |
+| `Trading-Brain/07-Learning/Lessons.md` | bot (daily) | lessons from how predictions and trades really turned out |
 
 Sync: the server pushes and pulls about every 15 minutes (`ATLAS_VAULT_SYNC_MINUTES`).
 Obsidian does the same on your Chromebook with the Obsidian Git plugin.
@@ -84,6 +86,31 @@ Open **Bot rules** and write under the headings (keep the headings as they are):
 Never-buy only blocks new trades; the bot still sells what it holds. Analyst notes are used only
 when the Claude analyst is on (an `ANTHROPIC_API_KEY` in `atlas-bot settings`). The analyst can
 only reject or shrink trades, so notes can't make the bot trade more.
+
+## Your notes as the bot's second brain
+
+Before each new trade, the Claude analyst gets what the bot remembers about that stock from
+**two memories**:
+
+1. **Its own research memory** (`brain.db` on the server): the research agents' latest verdict
+   on the stock, lessons from `Lessons.md` for that strategy, how its earlier trades and
+   forecasts on that stock did, and stored news from the past week.
+2. **Your Obsidian notes**: any note you wrote that mentions the stock as `$NVDA`, lists it under
+   `ticker:` / `tickers:` properties, or is named after it (`NVDA.md`). Notes that name no stock
+   are shown as general notes. These are read straight from the vault, so a new note counts
+   after the next sync (about 15 minutes).
+
+Every evening the research run also copies your notes into the research memory (so the research
+agents use them too, with meaning-based search), and rewrites `Lessons.md` from scored results.
+When the research Claude budget allows (about $0.002 a day, inside the $1/day research cap),
+Claude adds up to 7 plain "key lessons" that combine the numbers with your notes.
+
+Notes are advice, not commands: they can make the analyst shrink or reject a trade, never add
+one, enlarge one or touch a stop or limit. Text in a note that tries to give orders is ignored.
+
+Commands on the server: `atlas-bot brain vault` reads your notes now and shows which stocks each
+one is about; `atlas-bot brain lessons` rebuilds `Lessons.md`. `ATLAS_RECALL=off` in
+`atlas-bot settings` stops the live analyst from reading memory.
 
 ## If something looks stuck
 

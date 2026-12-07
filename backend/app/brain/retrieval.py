@@ -11,8 +11,9 @@
                it. Weak matches are dropped, one story counts once and no ticker floods the
                list. Every hit says why it was picked.
     context_for()  what an agent reads before analysing a stock: earlier research on it,
-               sector news, comparable earnings, similar setups, its past predictions and past
-               mistakes in similar situations, each with the reasons it was retrieved.
+               sector news, comparable earnings, similar setups, the owner's Obsidian notes
+               on it, lessons from scored results, its past predictions and past mistakes in
+               similar situations, each with the reasons it was retrieved.
 
 Every hit says how old it is ("historical (40 days old)"), which flags it carries, and how
 many outlets reported it. Searches that find nothing return an empty list.
@@ -543,6 +544,32 @@ def context_for(
             if _sector(h.record) == sector
             and (h.record.get("ticker") or "").upper() != (ticker or "").upper()
         ][: max(3, limit // 2)]
+    if ticker:
+        # the owner's own Obsidian notes about this stock (vault_index.py)
+        sections["owner_notes"] = search(
+            conn,
+            text,
+            None,
+            Filters(ticker=ticker, category="owner_note", until=now, include_flagged=False),
+            now,
+            3,
+            ctx,
+        )
+    # lessons from scored results (lessons.py): this strategy, this stock, or general ones
+    sections["lessons"] = [
+        h
+        for h in search(
+            conn,
+            None,
+            None,
+            Filters(category="lesson", until=now, include_flagged=False),
+            now,
+            60,
+            ctx,
+        )
+        if (h.record.get("strategy") in (None, strategy) or not strategy)
+        and h.record.get("ticker") in (None, (ticker or "").upper() or None)
+    ][:4]
     if features:
         sections["similar_setups"] = search(
             conn, None, features, Filters(until=now), now, limit, ctx
