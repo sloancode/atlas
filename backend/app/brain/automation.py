@@ -75,9 +75,20 @@ def run_daily(
         scan["day"] if scan and "day" in scan else research.last_close_day(broker, now).isoformat()
     )
     out["day"] = day
+    expected = research.last_close_day(broker, now).isoformat()
+    if day < expected:  # the download failed or lagged: don't present old prices as today's
+        out["stale_prices"] = f"last stored day {day}, expected {expected}"
+        activity.record(
+            conn,
+            "automation",
+            "stale_prices",
+            f"{out['stale_prices']}: research skipped",
+            level="warning",
+            now=now,
+        )
 
     def research_top():
-        if not scan or "candidates" not in scan:
+        if not scan or "candidates" not in scan or "stale_prices" in out:
             return []
         done = []
         claude = llm.Claude(conn)  # one per run: its error count pauses Claude for the run

@@ -493,6 +493,27 @@ read from stored records; where there are none the page says so instead of estim
   service calls and failures over 7 days, errors over 7 days, the last daily run, database
   size, schema, integrity check, row counts, meaning-search coverage and backups.
 
+## End-to-end tests and the stale-price guard (phase 2-J)
+
+`tests/test_brain_integration.py` runs the whole daily cycle with no network (a local fake
+answers Claude requests by schema) in these cases:
+
+- Claude working and disagreeing: the reviewer rejects, the research side abandons, and the
+  verdict becomes rejected.
+- A Claude outage: the run pauses Claude after 3 errors, and rules take over without
+  changing any verdict.
+- The daily spending cap hit: no call reaches the API and the run still finishes.
+- No API key at all: every step runs on rules.
+- A failing download step: the failure is isolated and reported.
+- Stale prices.
+- A second run on the same day, then a later day: rows are only ever added, and the day's
+  forecasts, ideas and predictions are not duplicated.
+
+**Stale-price guard.** If the newest stored prices are older than the latest closed session,
+the daily run now skips research. It records `stale_prices` and logs a warning, and the
+Master Dashboard flags it. Before this, a failed download meant the run researched old prices
+as if they were today's.
+
 ## Swing backtester and validation (phase 7)
 
 `app/brain/swing.py` (strategies and simulator), `validation.py`, `metrics.py`.
