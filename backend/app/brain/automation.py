@@ -146,7 +146,7 @@ def run_daily(
         paths.append(promotion.write_board(vault, conn, now))
         paths.append(quality.write_dashboard(vault, conn, now))
         paths.append(portfolio.write_dashboard(vault, conn, now))
-        paths += dashboards.write_all(vault, conn, day, db_path, now)
+        paths += dashboards.write_all(vault, conn, day, db_path, now, broker)
         return paths
 
     out["notes"] = step("reports", write_notes) or []

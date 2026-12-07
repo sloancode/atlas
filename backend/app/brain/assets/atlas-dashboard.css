@@ -1,0 +1,157 @@
+/* Atlas trading dashboards: dark "trading app" look.
+   Written by the bot (app/brain/trading_view.py); edits here are overwritten.
+   Applies only to notes with `cssclasses: atlas-dash` (the bot's dashboards).
+   Turn on in Obsidian: Settings > Appearance > CSS snippets > atlas-dashboard. */
+
+.atlas-dash {
+  --ad-bg: #0f1115;
+  --ad-panel: #171a21;
+  --ad-border: #262b36;
+  --ad-text: #e5e7eb;
+  --ad-muted: #9ca3af;
+  --ad-green: #22c55e;
+  --ad-red: #ef4444;
+  --file-line-width: 100%;
+  background-color: var(--ad-bg) !important;
+  color: var(--ad-text);
+}
+.atlas-dash .markdown-preview-sizer,
+.atlas-dash .cm-sizer,
+.atlas-dash .cm-contentContainer,
+.atlas-dash.is-readable-line-width .markdown-preview-sizer {
+  max-width: 100% !important;
+}
+.atlas-dash .cm-scroller,
+.atlas-dash .markdown-preview-section,
+.atlas-dash .cm-content {
+  background-color: var(--ad-bg);
+}
+.atlas-dash h1, .atlas-dash h2, .atlas-dash h3,
+.atlas-dash .inline-title { color: var(--ad-text); }
+.atlas-dash em { color: var(--ad-muted); }
+.atlas-dash a.internal-link { color: #60a5fa; }
+
+/* normal markdown tables in the other dashboards */
+.atlas-dash table:not(.ad-table) {
+  background: var(--ad-panel);
+  border: 1px solid var(--ad-border);
+  border-radius: 8px;
+  border-collapse: separate;
+  overflow: hidden;
+}
+.atlas-dash table:not(.ad-table) th,
+.atlas-dash table:not(.ad-table) td {
+  border-color: var(--ad-border) !important;
+  background: transparent;
+  color: var(--ad-text);
+}
+.atlas-dash table:not(.ad-table) th { color: var(--ad-muted); font-weight: 600; }
+
+/* stat tiles */
+.atlas-dash .ad-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 8px 0 14px;
+}
+.atlas-dash .ad-tile,
+.atlas-dash .ad-panel,
+.atlas-dash .ad-card {
+  background: var(--ad-panel);
+  border: 1px solid var(--ad-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.atlas-dash .ad-label {
+  font-size: 11px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--ad-muted);
+}
+.atlas-dash .ad-value { font-size: 22px; font-weight: 700; color: var(--ad-text); line-height: 1.3; }
+.atlas-dash .ad-sub { font-size: 11px; color: var(--ad-muted); }
+.atlas-dash .pos { color: var(--ad-green) !important; }
+.atlas-dash .neg { color: var(--ad-red) !important; }
+
+/* chart panels */
+.atlas-dash .ad-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.atlas-dash .ad-panel { margin-bottom: 12px; }
+.atlas-dash .ad-grid .ad-panel { margin-bottom: 0; }
+.atlas-dash .ad-panel-title { font-size: 13px; font-weight: 600; color: var(--ad-muted); margin-bottom: 6px; }
+.atlas-dash .ad-panel svg { display: block; }
+.atlas-dash .ad-empty { color: var(--ad-muted); padding: 30px 0; text-align: center; }
+.atlas-dash .ad-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ad-muted); margin-bottom: 4px; }
+.atlas-dash .ad-key i { display: inline-block; width: 10px; height: 3px; margin-right: 5px; vertical-align: middle; border-radius: 2px; }
+
+@media (max-width: 800px) {
+  .atlas-dash .ad-grid { grid-template-columns: 1fr; }
+}
+
+/* calendar */
+.atlas-dash .ad-cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.atlas-dash .ad-dow { font-size: 11px; color: var(--ad-muted); text-align: center; }
+.atlas-dash .ad-day {
+  min-height: 58px;
+  border: 1px solid var(--ad-border);
+  border-radius: 6px;
+  padding: 3px 5px;
+  font-size: 11px;
+  color: var(--ad-muted);
+  background: #12151b;
+}
+.atlas-dash .ad-day.out { background: transparent; border-color: transparent; }
+.atlas-dash .ad-day.pos { background: rgba(34, 197, 94, .14); border-color: rgba(34, 197, 94, .45); }
+.atlas-dash .ad-day.neg { background: rgba(239, 68, 68, .14); border-color: rgba(239, 68, 68, .45); }
+.atlas-dash .ad-day.today { outline: 2px solid #818cf8; }
+.atlas-dash .ad-day-pnl { font-size: 13px; font-weight: 700; text-align: center; margin-top: 4px; }
+.atlas-dash .ad-day.pos .ad-day-pnl { color: var(--ad-green); }
+.atlas-dash .ad-day.neg .ad-day-pnl { color: var(--ad-red); }
+.atlas-dash .ad-day-n { text-align: center; }
+
+/* strategy cards */
+.atlas-dash .ad-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.atlas-dash .ad-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.atlas-dash .ad-card-stats { display: flex; gap: 18px; margin-bottom: 4px; }
+.atlas-dash .ad-card-stats .ad-value { font-size: 18px; }
+.atlas-dash .ad-card-foot { display: flex; justify-content: space-between; font-size: 11px; color: var(--ad-muted); margin-top: 4px; }
+.atlas-dash .ad-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid;
+}
+.atlas-dash .ad-badge.stable { color: var(--ad-green); border-color: var(--ad-green); background: rgba(34, 197, 94, .1); }
+.atlas-dash .ad-badge.review { color: var(--ad-red); border-color: var(--ad-red); background: rgba(239, 68, 68, .1); }
+.atlas-dash .ad-badge.too-few { color: var(--ad-muted); border-color: var(--ad-muted); }
+
+/* recent trades */
+.atlas-dash .ad-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.atlas-dash .ad-table th {
+  text-align: left;
+  color: var(--ad-muted);
+  font-weight: 600;
+  border: none;
+  border-bottom: 1px solid var(--ad-border);
+  background: transparent;
+  padding: 6px 8px;
+}
+.atlas-dash .ad-table td {
+  border: none;
+  border-bottom: 1px solid var(--ad-border);
+  background: transparent;
+  color: var(--ad-text);
+  padding: 6px 8px;
+}
+.atlas-dash .ad-table tr:last-child td { border-bottom: none; }

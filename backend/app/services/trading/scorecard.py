@@ -256,7 +256,8 @@ def to_markdown(card: dict, title: str = "Scorecard", max_log_rows: int = 30) ->
 # ---------- live account ----------
 
 
-def live_card(b, now: datetime, days: int = 90) -> dict:
+def live_inputs(b, now: datetime, days: int = 90):
+    """(trades, daily equity, SPY closes) of the live paper account. Read only."""
     from app.core.config import ALPACA_PAPER_BASE_URL
     from app.services.trading.engine import closed_orders, data_feed
 
@@ -290,7 +291,11 @@ def live_card(b, now: datetime, days: int = 90) -> dict:
         ).get("SPY", [])
         first_day = equity[0][0].date()
         spy = [(_dt(r["t"]), float(r["c"])) for r in bars if _dt(r["t"]).date() >= first_day]
-    return build(trades, equity, spy)
+    return trades, equity, spy
+
+
+def live_card(b, now: datetime, days: int = 90) -> dict:
+    return build(*live_inputs(b, now, days))
 
 
 def main(argv: list[str] | None = None) -> int:
