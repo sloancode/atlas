@@ -31,6 +31,7 @@ from app.brain import (
     embeddings,
     evaluate,
     journal,
+    lessons,
     llm,
     notes,
     pipeline,
@@ -45,6 +46,7 @@ from app.brain import (
     truth,
     universe,
     validation,
+    vault_index,
 )
 from app.brain.config import BrainConfig, ModeError
 
@@ -74,6 +76,8 @@ def main(argv: list[str] | None = None) -> int:
             "quality",
             "portfolio",
             "dashboards",
+            "vault",
+            "lessons",
         ],
     )
     p.add_argument(
@@ -525,6 +529,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"live account: unavailable ({res['live_error']})")
             if cfg.vault_dir is not None:
                 print(f"note: {portfolio.write_dashboard(cfg.vault_dir, conn)}")
+            return 0
+        if args.command == "vault":
+            root = cfg.vault_dir.parent if cfg.vault_dir else None
+            out = vault_index.index(conn, root)
+            found = vault_index.owner_notes(root)
+            out["your_notes"] = [
+                {"note": n.path, "stocks": n.tickers or "none (general note)"} for n in found[:30]
+            ]
+            print(json.dumps(out, indent=2))
+            return 0
+        if args.command == "lessons":
+            root = cfg.vault_dir.parent if cfg.vault_dir else None
+            res = lessons.run(conn, root)
+            if cfg.vault_dir:
+                lessons.write_note(cfg.vault_dir, res)
+            print(json.dumps(res, indent=2, default=str))
             return 0
         if args.command == "memory":
             arg = (args.text or "").strip()

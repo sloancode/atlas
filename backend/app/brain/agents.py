@@ -674,6 +674,10 @@ def history_analyst(
         ]
         for h in top:
             rep.findings.append(f"Memory: {h['title'][:90]} ({'; '.join(h['why'][:3])})")
+    for h in mem["sections"].get("owner_notes", [])[:2]:
+        rep.findings.append(f"Owner's note: {h['title'][:120]}")
+    for h in mem["sections"].get("lessons", [])[:3]:
+        rep.findings.append(f"Lesson: {h['title'][:200]}")
     p = mem["past_predictions"]
     if p.get("n"):
         rep.findings.append(
