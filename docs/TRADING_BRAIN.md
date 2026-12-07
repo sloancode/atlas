@@ -57,7 +57,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v9)
+## Database tables (schema v10)
 
 | Table | Holds |
 |---|---|
@@ -75,6 +75,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `strategy_stages` | strategy promotion history: one row per stage per assessment, plus owner approvals |
 | `record_embeddings` | meaning vectors for records (derived index, rebuildable; not history) |
 | `record_quality` | news labels: claim type, key claim, event date, verifiable, confirming filing, outlets, freshness |
+| `portfolio_risk` | portfolio stress tests per run (research ledger and live paper account): exposure, shocks, events, volatility, breaches |
 | `proposals`, `trade_events`, `risk_checks` | trade theses (also rejected ones), simulated trade life, risk verdicts |
 | `strategy_versions`, `backtests` | every strategy version and every test run with its full config |
 | `activity_log`, `api_usage` | what each part did, and how many calls each provider got |
@@ -105,6 +106,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain memory index  # embed new memory records (local model)
 .venv/bin/python -m app.brain memory NVDA   # what memory retrieves before researching NVDA, and why
 .venv/bin/python -m app.brain quality NVDA  # label NVDA's recent news; without a ticker: the 30-day report
+.venv/bin/python -m app.brain portfolio     # stress tests: research ledger + live paper account (read only)
 ```
 
 On the server the same commands run with the settings loaded through the helper:
@@ -448,6 +450,29 @@ never promotes anything.
   source. Refreshed by the daily run and `quality`.
 - **Limits.** Source reliability scores are still fixed per source, not learned from outcomes;
   only news for researched stocks is labelled.
+
+## Portfolio risk (phase 2-G)
+
+`app/brain/portfolio.py`. Stress tests on the whole book from stored daily prices only.
+
+- **Market shock.** SPY -10%; each position moves by its 1-year beta to SPY. Under 60 days of
+  prices: beta 1.5 assumed for longs, 0 for shorts (the worse case), with a warning.
+- **Sector shock.** Each sector -20% on its own; the worst one is reported with sector exposure.
+- **Event concentration.** Gross exposure with earnings estimated within 7 days (from past SEC
+  8-K 2.02 dates), plus stocks whose earnings date is unknown.
+- **Volatility.** 1-day 95% value at risk (60 days of returns, today's weights) and the worst
+  5-day loss today's positions would have had over the last year.
+- **All gaps at once.** Every position gaps by its worst 1-year overnight gap: warning only.
+- **Limits** (`PortfolioLimits`, % of equity): SPY -10% loss 12, sector -20% loss 7, earnings
+  this week 20, 1-day VaR 3, worst 5 days 12. Changed only in code with the owner's approval.
+- **Pre-trade check.** The risk agent adds each sized proposal to the simulated ledger and
+  rejects it when that creates a breach, or deepens one that already exists. It takes no
+  confidence, score or verdict: a strong idea gets no extra room. It only ever adds rejections.
+- **Live paper account.** `portfolio` and the daily run also assess the Alpaca paper account
+  (stocks only), read only and report only: the live bot keeps its own limits.
+- **Stored** append-only in `portfolio_risk`; dashboard `09-Dashboards/Portfolio risk.md`.
+- **Limits of the method.** Betas and volatility come from the past and understate crashes
+  when correlations jump; earnings dates are estimates; options and crypto aren't covered.
 
 ## Swing backtester and validation (phase 7)
 

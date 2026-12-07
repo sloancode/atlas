@@ -25,6 +25,7 @@ from app.brain import (
     llm,
     notes,
     pipeline,
+    portfolio,
     promotion,
     quality,
     reports,
@@ -99,6 +100,10 @@ def run_daily(
     out["researched"] = step("research", research_top) or []
     review = step("journal", lambda: journal.review(conn, now))
     out["truth"] = step("truth", lambda: truth.score(conn, now))
+    port = step("portfolio", lambda: portfolio.run(conn, broker, day, now))
+    out["portfolio_breaches"] = (
+        {k: v["breaches"] for k, v in port.items() if isinstance(v, dict)} if port else None
+    )
 
     def write_notes():
         if vault is None:
@@ -128,6 +133,7 @@ def run_daily(
         paths.append(adversary.write_index(vault, conn, now))
         paths.append(promotion.write_board(vault, conn, now))
         paths.append(quality.write_dashboard(vault, conn, now))
+        paths.append(portfolio.write_dashboard(vault, conn, now))
         return paths
 
     out["notes"] = step("reports", write_notes) or []
