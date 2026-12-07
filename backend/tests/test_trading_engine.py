@@ -403,3 +403,16 @@ def test_rate_limit_is_retried_then_reported():
     with pytest.raises(engine.EngineError, match="429"):
         b.get(T, "/v2/account")
     assert waits == [2.0, 10.0, 10.0]  # capped at 10 s, then gives up
+
+
+def test_refused_request_names_the_endpoint_and_reason():
+    def handler(req):
+        if req.url.path == "/v2/account":
+            return httpx.Response(401, json={"message": "unauthorized."})
+        return httpx.Response(403, json={"message": "subscription does not permit"})
+
+    b = engine.PaperBroker("PK", "S", transport=httpx.MockTransport(handler))
+    with pytest.raises(engine.EngineError, match=r"PAPER keys\): GET /v2/account said"):
+        b.get(engine.ALPACA_PAPER_BASE_URL, "/v2/account")
+    with pytest.raises(engine.EngineError, match=r"HTTP 403\): GET /v2/positions said 'sub"):
+        b.get(engine.ALPACA_PAPER_BASE_URL, "/v2/positions")

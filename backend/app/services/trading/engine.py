@@ -99,7 +99,18 @@ class PaperBroker:
                 pass
             self._sleep(wait)
         if resp.status_code in (401, 403):
-            raise EngineError("Alpaca rejected the keys (they must be PAPER keys).")
+            try:
+                why = str(resp.json().get("message") or "")[:120]
+            except ValueError:
+                why = (resp.text or "")[:120]
+            what = (
+                "rejected the keys (they must be PAPER keys)"
+                if resp.status_code == 401
+                else ("refused this request (HTTP 403)")
+            )
+            raise EngineError(
+                f"Alpaca {what}: {method} {path}" + (f" said {why!r}" if why else "") + "."
+            )
         return resp
 
     def get(self, base: str, path: str, params: dict | None = None) -> Any:
