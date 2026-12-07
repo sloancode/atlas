@@ -581,3 +581,15 @@ def test_close_waits_while_an_earlier_cancel_is_still_pending():
     assert {"symbol": "AAA", "reason": "waiting for Alpaca to finish canceling its old orders"} in (
         plan.skipped
     )
+
+
+def test_close_leaves_its_own_working_exit_order_alone():
+    # Pre-market: the bot's market sell is queued until the open. Re-planning must not cancel
+    # it and send a duplicate (Alpaca refuses the same client_order_id), or no exit is ever live.
+    pos = [Position("AAA", 1, 100.0, 101.0, "long")]
+    queued = [
+        OpenOrder("x1", "AAA", "sell", "market", 1, client_order_id="atlasn-exit-AAA-20261207-0602")
+    ]
+    plan = make_plan(state(positions=pos, open_orders=queued, news={"AAA": NewsScore(-2, "fraud")}))
+    assert [a for a in plan.actions if a.symbol == "AAA"] == []
+    assert {"symbol": "AAA", "reason": "exit order already waiting to fill"} in plan.skipped

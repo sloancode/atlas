@@ -413,8 +413,20 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             return True
         return False
 
+    def exit_working(sym: str) -> bool:
+        """An exit order the bot placed earlier is still open (before the open Alpaca queues a
+        market sell; right at the open it can take more than a few seconds to fill). Leave it
+        alone: canceling it and sending a new one meant no exit was ever live."""
+        if any(
+            (o.client_order_id or "").startswith(f"{cfg.order_prefix}-exit-")
+            for o in by_symbol.get(sym, [])
+        ):
+            plan.skipped.append({"symbol": sym, "reason": "exit order already waiting to fill"})
+            return True
+        return False
+
     def close(p: Position, reason: str) -> None:
-        if cancel_pending(p.symbol):
+        if cancel_pending(p.symbol) or exit_working(p.symbol):
             return
         for o in by_symbol.get(p.symbol, []):
             plan.actions.append(
