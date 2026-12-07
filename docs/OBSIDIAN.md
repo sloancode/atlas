@@ -54,6 +54,20 @@ your GitHub password. A classic token with the `repo` box ticked works
 4. In the Git plugin's settings set **Auto commit-and-sync interval** to `10` and turn on
    **Pull on startup**.
 
+## 4. Dark trading-app dashboards (once, 1 minute)
+
+The bot writes `Trading-Brain/09-Dashboards/Trading Dashboard.md`: stat tiles, P&L and
+drawdown charts, daily bars, a calendar, strategy cards and recent trades, all from the live
+paper account. No plugins needed. It also puts the style file in
+`.obsidian/snippets/atlas-dashboard.css`.
+
+1. In Obsidian, use the Git plugin's **Pull** (or wait for the next pull) so the new files arrive.
+2. Settings → Appearance → set **Base color scheme** to **Dark**.
+3. Same page, scroll to **CSS snippets** → click the refresh icon → turn on **atlas-dashboard**.
+4. Open **Trading Dashboard** and switch to Reading view (the book icon top right, or Ctrl+E).
+
+It refreshes with the daily run, or right away with `atlas-bot brain dashboards` on the server.
+
 ## Steering the bot
 
 Open **Bot rules** and write under the headings (keep the headings as they are):

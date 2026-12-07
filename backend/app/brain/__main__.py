@@ -488,7 +488,8 @@ def main(argv: list[str] | None = None) -> int:
             day = research.last_close_day(broker).isoformat()
             print(json.dumps(dashboards.summary(conn, day, cfg.db_path), indent=2, default=str))
             if cfg.vault_dir is not None:
-                for path in dashboards.write_all(cfg.vault_dir, conn, day, cfg.db_path):
+                paths = dashboards.write_all(cfg.vault_dir, conn, day, cfg.db_path, broker=broker)
+                for path in paths:
                     print(f"note: {path}")
             return 0
         if args.command == "portfolio":

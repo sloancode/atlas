@@ -26,6 +26,7 @@ from app.brain import (
     promotion,
     quality,
     swing,
+    trading_view,
     truth,
     validation,
 )
@@ -246,8 +247,8 @@ def master_body(
         f"{len(sysst['errors_7d'])} errors this week, "
         f"{'healthy' if not sysst['problems'] else 'database problems'} | [[System Dashboard]] |",
         "",
-        "Other pages: [[Dashboard]] · [[Prediction accuracy]] · [[Paper readiness]] · "
-        "[[Adversarial reviews]]",
+        "Other pages: [[Trading Dashboard]] · [[Dashboard]] · [[Prediction accuracy]] · "
+        "[[Paper readiness]] · [[Adversarial reviews]]",
     ]
     return "\n".join(lines) + "\n"
 
@@ -351,15 +352,22 @@ def write_all(
     day: str,
     db_path: Path | None = None,
     now: datetime | None = None,
+    broker=None,
 ) -> list[str]:
+    """The three overview pages, plus the Trading Dashboard (live paper account) when a
+    broker is given. All use the dark `atlas-dash` style from the vault's CSS snippet."""
     now = now or utcnow()
     sysst = system_status(conn, db_path, now)
     strategies = strategy_rows(conn)
-    props = {"kind": "dashboard", "updated": iso(now)}
+    props = trading_view.props(now)
+    trading_view.write_snippet(vault)
     notes.write(vault, MASTER, props, master_body(conn, day, sysst, strategies, now))
     notes.write(vault, STRATEGY, props, strategy_body(strategies, now))
     notes.write(vault, SYSTEM, props, system_body(sysst, now))
-    return [MASTER, STRATEGY, SYSTEM]
+    paths = [MASTER, STRATEGY, SYSTEM]
+    if broker is not None:
+        paths.append(trading_view.write(vault, broker, now))
+    return paths
 
 
 def summary(conn: sqlite3.Connection, day: str, db_path: Path | None = None) -> dict[str, Any]:
