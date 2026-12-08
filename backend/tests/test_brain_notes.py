@@ -140,7 +140,7 @@ def test_init_vault_creates_the_tree_once_and_never_overwrites_owner_edits(root)
 
 def test_risk_note_reflects_the_live_config():
     text = system_docs.risk_management()
-    assert "| `entry_kinds` | ['nl'] (changed for live rules) |" in text
+    assert "| `entry_kinds` | ['cb', 'cn', 'nl'] (changed for live rules) |" in text
     assert "| `risk_per_trade_pct` | 1.0 |" in text
     assert "max_stop_pct` | 8.0 (changed" in text
 

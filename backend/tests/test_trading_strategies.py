@@ -51,6 +51,15 @@ def test_a_losing_strategy_is_paused_then_put_on_probation():
     assert later.status == "probation" and later.mult == DEFAULT.alloc_min_mult
 
 
+def test_live_rules_trade_a_losing_strategy_small_instead_of_pausing():
+    # Owner's choice 2026-12-07: with only news-buys switched on, a full pause idles the bot.
+    from app.services.trading.config import LIVE
+
+    bad = [-2, -2, -2, 1, -2, -2, -2, 1, -2, -2]
+    a = strategies.allocate(trades("nl", bad, days_ago=1), LIVE, NOW)["nl"]
+    assert a.status == "reduced" and a.mult == 0.25 and a.cap_pct > 0
+
+
 def daily(close=100.0, n=25):
     return pd.DataFrame(
         {"open": close, "high": close + 1, "low": close - 1, "close": close, "volume": 1e6},
@@ -204,3 +213,17 @@ def test_leftover_from_a_switched_off_strategy_is_closed():
     assert not any(a.action in ("sell", "cover") and a.symbol == "NEW" for a in acts)
     # older rules (every strategy on) leave it alone
     assert not any(a.action == "cover" for a in make_plan(st, DEFAULT).actions)
+
+
+def test_soft_brakes_shrink_new_trades_after_a_bad_day_instead_of_stopping():
+    import dataclasses
+
+    snaps, bars = {"AAA": momentum_snap()}, {"AAA": daily()}
+    hard = make_plan(base_state(snapshots=snaps, daily=bars, last_equity=105_000.0))  # -4.8%
+    assert not hard.actions
+    soft_cfg = dataclasses.replace(DEFAULT, soft_risk_brakes=True, alloc_pause_mult=0.25)
+    normal = make_plan(base_state(snapshots=snaps, daily=bars), soft_cfg).actions[-1]
+    braked = make_plan(
+        base_state(snapshots=snaps, daily=bars, last_equity=105_000.0), soft_cfg
+    ).actions[-1]
+    assert braked.symbol == "AAA" and 0 < braked.qty < normal.qty

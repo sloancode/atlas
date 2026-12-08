@@ -1,5 +1,6 @@
 """Automatic runner against a mocked Alpaca API (no network)."""
 
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -212,10 +213,9 @@ def test_dry_run_places_nothing(monkeypatch, capsys):
     assert engine.main(["--paper", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert not posted.called and "SECRETVALUE" not in out
-    # The automatic runner uses config.LIVE (owner's switch 2026-12-01): no crypto buys.
+    # The automatic runner uses config.LIVE: crypto buys back on (2026-12-07), planned only.
     rnd = json.loads(out)["rounds"][0]
-    assert rnd["actions"] == []
-    assert any("crypto buys are switched off" in s["reason"] for s in rnd["skipped"])
+    assert [a["action"] for a in rnd["actions"]] == ["crypto_buy"]
     assert engine.main(["--dry-run"]) == 2  # --paper is required
 
 
@@ -381,7 +381,10 @@ def test_no_crypto_entries_skips_discovery_but_keeps_held_and_prediction_coins()
     assets = respx.get(f"{T}/v2/assets").respond(json=[])
     route = respx.get(f"{D}/v1beta3/crypto/us/bars").respond(json={"bars": {}})
     pairs, _, note = engine.crypto_universe(
-        engine.PaperBroker("PK", "S"), NOW, engine.LIVE, ["AVAXUSD", "PEPEUSD"]
+        engine.PaperBroker("PK", "S"),
+        NOW,
+        dataclasses.replace(engine.LIVE, entry_kinds=frozenset({"nl"})),
+        ["AVAXUSD", "PEPEUSD"],
     )
     assert not assets.called  # no asset list download
     assert pairs[:2] == ("AVAX/USD", "PEPE/USD")  # held coins kept, so stops still work

@@ -105,7 +105,7 @@ def test_journal_empty_and_rules(alpaca_settings: Settings, tmp_path, monkeypatc
 
 def test_rules_endpoint_shows_live_rules(alpaca_settings) -> None:
     r = _client(alpaca_settings).get("/api/bot/rules").json()
-    assert r["entry_kinds"] == ["nl"]
+    assert r["entry_kinds"] == ["cb", "cn", "nl"]
     assert r["skip_leveraged_etfs"] is True
     assert r["stop_atr_mult"] == 1.0
     assert r["max_stop_pct"] == 8.0
