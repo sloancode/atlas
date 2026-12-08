@@ -214,3 +214,25 @@ def test_clean_reason_strips_trailing_markup():
     assert clean_reason("Plain reason, 36% win rate (14 trades).") == (
         "Plain reason, 36% win rate (14 trades)."
     )
+
+
+def test_advise_only_keeps_full_size_and_notes_verdict():
+    rv = analyst.Review(
+        "reviewed",
+        {
+            "AAA": {"verdict": "reject", "size": 0.0, "reason": "weak catalyst"},
+            "BBB": {"verdict": "shrink", "size": 0.25, "reason": "light volume"},
+        },
+    )
+    skipped = []
+    kept = analyst.apply([entry("AAA"), entry("BBB")], rv, skipped, advise_only=True)
+    assert [(a.symbol, a.qty) for a in kept] == [("AAA", 40), ("BBB", 40)] and skipped == []
+    assert "analyst advice (not applied): reject (weak catalyst)" in kept[0].reason
+    assert "shrink x0.25" in kept[1].reason
+
+
+def test_live_rules_use_advice_only_and_wider_crypto_stops():
+    from app.services.trading.config import DEFAULT, LIVE
+
+    assert LIVE.analyst_advise_only and not DEFAULT.analyst_advise_only
+    assert LIVE.crypto_min_stop_pct == 4.0 and LIVE.crypto_stop_atr_mult == 3.0

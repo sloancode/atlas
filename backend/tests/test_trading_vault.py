@@ -190,3 +190,14 @@ def test_repeat_rejections_not_journaled():
     }
     lines = vault.journal_lines(report, NOW)
     assert len(lines) == 1 and "DOT/USD" in lines[0]
+
+
+def test_advice_only_verdicts_labelled_in_journal():
+    report = {
+        "analyst": {
+            "advise_only": True,
+            "decisions": {"AAA": {"verdict": "reject", "size": 0.0, "reason": "weak"}},
+        }
+    }
+    [line] = vault.journal_lines(report, NOW)
+    assert "would reject (advice only) AAA: weak" in line

@@ -604,7 +604,7 @@ def execute(b: PaperBroker, actions: list[Action]) -> list[dict]:
 # ---------- one run ----------
 
 
-def check_with_analyst(plan, data: dict, state, now: datetime, prev):
+def check_with_analyst(plan, data: dict, state, now: datetime, prev, advise_only: bool = False):
     """First round with new entries: Claude reviews them (analyst.py). Later rounds reuse that
     answer; entries it never saw are held back for the next run so nothing skips review."""
     entries = [a for a in plan.actions if a.action in analyst.ENTRY_ACTIONS]
@@ -612,12 +612,12 @@ def check_with_analyst(plan, data: dict, state, now: datetime, prev):
         return prev
     if prev is None:
         prev = analyst.review(plan.actions, data, state, now)
-    elif prev.status.startswith("reviewed"):
+    elif prev.status.startswith("reviewed") and not advise_only:
         unseen = [a for a in entries if a.symbol not in prev.decisions]
         for a in unseen:
             plan.skipped.append({"symbol": a.symbol, "reason": "analyst reviews it next run"})
         plan.actions = [a for a in plan.actions if a not in unseen]
-    plan.actions = analyst.apply(plan.actions, prev, plan.skipped)
+    plan.actions = analyst.apply(plan.actions, prev, plan.skipped, advise_only)
     return prev
 
 
@@ -673,12 +673,13 @@ def run(
         plan.skipped.extend(skipped)
         plan.actions = vault.filter_entries(plan.actions, rules.never_buy, plan.skipped)
         if not dry_run:
-            review = check_with_analyst(plan, data, state, now, review)
+            review = check_with_analyst(plan, data, state, now, review, cfg.analyst_advise_only)
             if review is not None and review.decisions:
                 report["analyst"] = {
                     "status": review.status,
                     "market_note": review.market_note,
                     "decisions": review.decisions,
+                    "advise_only": cfg.analyst_advise_only,
                 }
             elif review is not None:
                 report["analyst"] = {"status": review.status}
