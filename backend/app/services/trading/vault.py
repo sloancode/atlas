@@ -138,6 +138,8 @@ def journal_lines(report: dict, now_et: datetime) -> list[str]:
             ):
                 lines.append(f"- {t} ✅ {r.get('action')} {r.get('symbol')}: {text}")
     for sym, d in ((report.get("analyst") or {}).get("decisions") or {}).items():
+        if d.get("repeat"):
+            continue  # same rejection as earlier in the last 30 min: once is enough
         if d.get("verdict") in ("reject", "shrink"):
             size = f" x{d.get('size')}" if d.get("verdict") == "shrink" else ""
             lines.append(f"- {t} 🧠 analyst {d['verdict']}{size} {sym}: {d.get('reason', '')}")
