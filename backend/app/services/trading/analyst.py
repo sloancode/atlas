@@ -473,12 +473,19 @@ def review(actions: list, data: dict, state: Any, now: datetime, client: Any = N
     )
 
 
-def apply(actions: list, rv: Review, skipped: list) -> list:
-    """Drop rejected entries and shrink the others. Never adds or enlarges anything."""
+def apply(actions: list, rv: Review, skipped: list, advise_only: bool = False) -> list:
+    """Drop rejected entries and shrink the others. Never adds or enlarges anything.
+    advise_only (paper): keep every trade at full size and only note the verdict."""
     out = []
     for a in actions:
         d = rv.decisions.get(a.symbol) if a.action in ENTRY_ACTIONS else None
         if d is None:
+            out.append(a)
+            continue
+        if advise_only:
+            v = d["verdict"]
+            note = "approve" if v == "approve" else f"{v} x{d['size']:g}" if v == "shrink" else v
+            a.reason += f"; analyst advice (not applied): {note} ({d['reason']})"
             out.append(a)
             continue
         size = d["size"]

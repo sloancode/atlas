@@ -52,7 +52,8 @@ def _pick(row: dict, keys: tuple[str, ...]) -> dict:
 
 
 def rules() -> dict:
-    return asdict(LIVE)
+    # Sets (entry_kinds) come out in random order; sort them so the page is stable.
+    return {k: sorted(v) if isinstance(v, (set, frozenset)) else v for k, v in asdict(LIVE).items()}
 
 
 @router.get("/rules")

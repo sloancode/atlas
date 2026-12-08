@@ -137,12 +137,16 @@ def journal_lines(report: dict, now_et: datetime) -> list[str]:
                 "already placed" not in text
             ):
                 lines.append(f"- {t} ✅ {r.get('action')} {r.get('symbol')}: {text}")
+    advice = (report.get("analyst") or {}).get("advise_only")
     for sym, d in ((report.get("analyst") or {}).get("decisions") or {}).items():
         if d.get("repeat"):
             continue  # same rejection as earlier in the last 30 min: once is enough
         if d.get("verdict") in ("reject", "shrink"):
             size = f" x{d.get('size')}" if d.get("verdict") == "shrink" else ""
-            lines.append(f"- {t} 🧠 analyst {d['verdict']}{size} {sym}: {d.get('reason', '')}")
+            what = (
+                f"would {d['verdict']}{size} (advice only)" if advice else f"{d['verdict']}{size}"
+            )
+            lines.append(f"- {t} 🧠 analyst {what} {sym}: {d.get('reason', '')}")
     for o in (report.get("predictions") or {}).get("orders") or []:
         if o.get("placed"):
             lines.append(
