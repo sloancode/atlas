@@ -37,7 +37,7 @@ STOCK_KINDS = ("nl", "ns", "ml", "ms", "rl", "fs")
 class Allocation:
     kind: str
     label: str
-    status: str  # learning | active | paused | probation
+    status: str  # learning | active | paused | reduced | probation
     trades: int
     win_rate: float
     avg_ret_pct: float
@@ -87,7 +87,13 @@ def allocate(trades: list[Trade], cfg: BotConfig, now: datetime) -> dict[str, Al
             if losing:
                 last = _dt(recent[-1].closed_at)
                 until = last + timedelta(days=cfg.alloc_pause_days) if last else None
-                if until and now < until:
+                if until and now < until and cfg.alloc_pause_mult > 0:
+                    status, mult = "reduced", cfg.alloc_pause_mult
+                    note = (
+                        f"losing ({avg:+.2f}% avg, profit factor {pf:.2f}): "
+                        f"{cfg.alloc_pause_mult:g}x size until {until.date().isoformat()}"
+                    )
+                elif until and now < until:
                     status, mult = "paused", 0.0
                     note = (
                         f"losing ({avg:+.2f}% avg, profit factor {pf:.2f}): no new trades "

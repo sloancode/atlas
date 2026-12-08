@@ -590,6 +590,13 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             f"paused: fell {cfg.drawdown_pause_pct:g}%+ below peak and hasn't made a new high; "
             "review, then set ATLAS_DRAWDOWN_RESET_DATE=YYYY-MM-DD to resume"
         )
+    brake = 1.0  # size cut from a soft risk brake (paper: shrink instead of stopping)
+    if risk_block and cfg.soft_risk_brakes and cfg.alloc_pause_mult > 0:
+        brake = cfg.alloc_pause_mult
+        plan.skipped.append(
+            {"symbol": "*", "reason": f"{risk_block}: new trades at {brake:g}x size"}
+        )
+        risk_block = None
     blocked = risk_block
     if not blocked and st.equity < cfg.min_equity_for_day_trading:
         blocked = f"equity under ${cfg.min_equity_for_day_trading:,.0f} (day-trading rule)"
@@ -680,7 +687,7 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         kind = code(sig)
         if not reason and cfg.entry_kinds is not None and kind not in cfg.entry_kinds:
             reason = f"{KINDS.get(kind, kind)} is switched off (config.entry_kinds)"
-        mult = st.size_mult.get(kind, 1.0)
+        mult = st.size_mult.get(kind, 1.0) * brake
         alloc = st.allocation.get(kind) or {}
         if not reason and mult <= 0:
             reason = f"strategy paused ({alloc.get('note') or 'losing record'})"
@@ -746,6 +753,7 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         "entries_today": entries_today,
         "stories": stories,
     }
+    room["brake"] = brake
     crypto_summary = plan_crypto(st, plan, cfg, now_et, risk_block, room, recent)
     gross, entries_today = room["gross"], room["entries_today"]
 

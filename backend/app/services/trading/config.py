@@ -123,6 +123,12 @@ class BotConfig:
     alloc_pause_trades: int = 10  # a strategy needs this many trades before it can be paused
     alloc_pause_profit_factor: float = 0.8  # paused if losing on average and PF below this
     alloc_pause_days: int = 5  # pause length after its last finished trade
+    # Size while "paused". 0 = no new trades at all. LIVE trades small instead (owner, 2026-12-07:
+    # with one strategy switched on, a full pause left the paper bot idle for a week).
+    alloc_pause_mult: float = 0.0
+    # True: the daily-loss and drawdown brakes cut new trades to alloc_pause_mult size instead
+    # of stopping them (paper: keep learning).
+    soft_risk_brakes: bool = False
     alloc_min_cap_share: float = 0.15  # each live stock strategy may use >= 15% of max gross
     alloc_max_cap_share: float = 0.6  # ... and at most 60%
     # Only strategies in entry_kinds share the exposure budget (False = old behaviour, where
@@ -137,10 +143,14 @@ DEFAULT = BotConfig()
 # in the last 4 months alone they were flat (-0.2%), so they must still prove themselves on paper.
 LIVE = replace(
     DEFAULT,
-    entry_kinds=frozenset({"nl"}),  # only buy on good news (no shorts, momentum, dip, fade, crypto)
+    # Stocks: only buy on good news (no shorts, momentum, dip, fade). Crypto back on 2026-12-07 so
+    # the paper bot keeps learning around the clock (owner: "always be learning 24/7").
+    entry_kinds=frozenset({"nl", "cb", "cn"}),
     skip_leveraged_etfs=True,  # no 2x/3x funds
     one_entry_per_day=True,  # no same-day re-buy (SLGL x3 on 2026-12-01; 12-mo test: no change)
     close_switched_off=True,  # 2026-12-03: $42k of old-rule shorts were still open
     stop_atr_mult=1.0,  # stops 1x daily ATR away ...
     max_stop_pct=8.0,  # ... at most 8%; risk per trade stays 1%, so positions are smaller
+    alloc_pause_mult=0.25,  # a losing strategy keeps trading at 1/4 size instead of stopping
+    soft_risk_brakes=True,  # daily-loss / drawdown brakes: 1/4 size instead of no trades
 )

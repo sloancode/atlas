@@ -192,7 +192,7 @@ def plan_crypto(
             )
             if x
         )
-        mult = st.size_mult.get(kind, 1.0)
+        mult = st.size_mult.get(kind, 1.0) * room.get("brake", 1.0)
         strength = (2 * score + int(breakout)) * mult
         story = story_of(news[pair]) if score >= cfg.min_news_score else ""
         signals.append((strength, pair, last, _stop_dist(b, last, cfg), why, kind, mult, story))
