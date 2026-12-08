@@ -612,7 +612,7 @@ def check_with_analyst(plan, data: dict, state, now: datetime, prev, advise_only
         return prev
     if prev is None:
         prev = analyst.review(plan.actions, data, state, now)
-    elif prev.status.startswith("reviewed") and not advise_only:
+    elif prev.status.startswith("reviewed"):
         unseen = [a for a in entries if a.symbol not in prev.decisions]
         for a in unseen:
             plan.skipped.append({"symbol": a.symbol, "reason": "analyst reviews it next run"})
