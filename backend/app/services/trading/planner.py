@@ -65,6 +65,7 @@ class OpenOrder:
     stop_price: float | None = None
     client_order_id: str | None = None
     status: str = "new"
+    order_class: str | None = None  # simple | bracket | oco | oto
 
 
 @dataclass
@@ -508,7 +509,15 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         stops = [
             o for o in by_symbol.get(sym, []) if o.side == protect_side and o.type in STOP_TYPES
         ]
-        if stops:
+        # Alpaca hides a bracket's stop-loss leg (status "held") once the entry has filled:
+        # only its take-profit leg is listed as open. That take-profit means the stop is
+        # there too, so don't swap the entry's own stop for the flat fallback one.
+        paired = [
+            o
+            for o in by_symbol.get(sym, [])
+            if o.side == protect_side and o.type == "limit" and o.order_class in ("bracket", "oco")
+        ]
+        if stops or paired:
             continue
         stop = p.avg_entry_price * (
             1 - cfg.fallback_stop_pct / 100 if long else 1 + cfg.fallback_stop_pct / 100

@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -370,6 +371,16 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+_JUNK = re.compile(r"(<[^>]*>|\]\(|</?think).*$", re.S)
+
+
+def clean_reason(text: object) -> str:
+    """The model sometimes trails markup after its sentence ("...](ignore)", "<br>Shrink.</think>",
+    a stray "}"). Keep the plain sentence only."""
+    t = _JUNK.sub("", str(text or "")).strip()
+    return t.rstrip("}] \t").strip()[:200]
+
+
 def pick_model(entries: list, state: Any) -> str:
     """Cheap model for routine checks; a stronger one when any trade is big."""
     small = os.environ.get("ATLAS_ANALYST_MODEL", "").strip() or DEFAULT_MODEL
@@ -406,7 +417,8 @@ def review(actions: list, data: dict, state: Any, now: datetime, client: Any = N
     }
     ask = [a for a in entries if a.symbol not in rejected_before]
     decisions = {
-        s: {"verdict": "reject", "size": 0.0, "reason": r} for s, r in rejected_before.items()
+        s: {"verdict": "reject", "size": 0.0, "reason": r, "repeat": True}
+        for s, r in rejected_before.items()
     }
     if not ask:
         return Review("all proposals were rejected recently", decisions)
@@ -446,7 +458,7 @@ def review(actions: list, data: dict, state: Any, now: datetime, client: Any = N
         decisions[sym] = {
             "verdict": verdict,
             "size": round(size, 2),
-            "reason": str(d.get("reason", ""))[:200],
+            "reason": clean_reason(d.get("reason", "")),
         }
         if verdict == "reject":
             st["rejected"][sym] = now.isoformat()

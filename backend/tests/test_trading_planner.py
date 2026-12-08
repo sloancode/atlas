@@ -593,3 +593,19 @@ def test_close_leaves_its_own_working_exit_order_alone():
     plan = make_plan(state(positions=pos, open_orders=queued, news={"AAA": NewsScore(-2, "fraud")}))
     assert [a for a in plan.actions if a.symbol == "AAA"] == []
     assert {"symbol": "AAA", "reason": "exit order already waiting to fill"} in plan.skipped
+
+
+def test_filled_bracket_keeps_its_own_stop():
+    # After a bracket entry fills, Alpaca lists only the take-profit leg as open (the stop leg
+    # is "held" and hidden). The bot used to cancel it and put on the flat 5% fallback stop.
+    pos = [Position("AAA", 79, 27.08, 27.30, "long")]
+    tp = OpenOrder("tp", "AAA", "sell", "limit", 79, order_class="bracket")
+    plan = make_plan(state(positions=pos, open_orders=[tp]))
+    assert acts(plan, "cancel") == [] and acts(plan, "stop") == []
+
+
+def test_plain_limit_sell_is_not_a_stop():
+    pos = [Position("AAA", 10, 100.0, 101.0, "long")]
+    lim = OpenOrder("l", "AAA", "sell", "limit", 10, order_class="simple")
+    plan = make_plan(state(positions=pos, open_orders=[lim]))
+    assert acts(plan, "stop") or acts(plan, "cancel")

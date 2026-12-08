@@ -203,3 +203,14 @@ def test_engine_shrinks_a_trade_once_per_run(monkeypatch):
     report, bodies, asked = _crypto_run(monkeypatch, "shrink")
     assert len(asked) == 1 and bodies[0]["symbol"] == "BTC/USD"
     assert "analyst: size x0.5" in report["rounds"][0]["actions"][0]["reason"]
+
+
+def test_clean_reason_strips_trailing_markup():
+    from app.services.trading.analyst import clean_reason
+
+    assert clean_reason("No headlines support it.](ignore)") == "No headlines support it."
+    assert clean_reason("Market in correction.<br>Shrink.</think>") == "Market in correction."
+    assert clean_reason("Unsupported by any headline.}") == "Unsupported by any headline."
+    assert clean_reason("Plain reason, 36% win rate (14 trades).") == (
+        "Plain reason, 36% win rate (14 trades)."
+    )

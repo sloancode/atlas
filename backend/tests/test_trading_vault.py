@@ -177,3 +177,16 @@ def test_serve_writes_vault_notes(tmp_path, monkeypatch):
     assert n == 1
     assert (tmp_path / "Status.md").exists()
     assert synced  # final sync on stop
+
+
+def test_repeat_rejections_not_journaled():
+    report = {
+        "analyst": {
+            "decisions": {
+                "LTC/USD": {"verdict": "reject", "size": 0.0, "reason": "again", "repeat": True},
+                "DOT/USD": {"verdict": "reject", "size": 0.0, "reason": "weak breakout"},
+            }
+        }
+    }
+    lines = vault.journal_lines(report, NOW)
+    assert len(lines) == 1 and "DOT/USD" in lines[0]
