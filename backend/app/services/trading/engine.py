@@ -173,23 +173,44 @@ class PaperBroker:
 
 
 def closed_orders(b: PaperBroker, now: datetime, days: int = 60) -> list[dict]:
-    """Closed orders of the last `days` days (oldest first), for the limits and learning."""
-    out: list[dict] = []
+    """Closed orders of the last `days` days (oldest first), for the limits and learning.
+
+    Pages newest-first with `until`. Alpaca can return far fewer than `limit` rows on a page
+    that is not the last one (its status filter runs after its own row cap), so a short page
+    does not mean "done": the old oldest-first loop stopped there and silently lost days of
+    fills, which froze the strategy scorecard. Stop only on an empty page or one that adds
+    nothing new.
+    """
     after = (now - timedelta(days=days)).isoformat()
-    for _ in range(20):
+    seen: dict = {}
+    until: str | None = None
+
+    def key(o: dict):
+        return o.get("id") or (o.get("client_order_id"), o.get("symbol"), o.get("submitted_at"))
+
+    for _ in range(40):
         params = {
             "status": "closed",
             "limit": 500,
             "after": after,
-            "direction": "asc",
+            "direction": "desc",
             "nested": "true",
         }
+        if until:
+            params["until"] = until
         page = b.get(ALPACA_PAPER_BASE_URL, "/v2/orders", params)
-        out.extend(page)
-        if len(page) < 500:
+        if not isinstance(page, list):
             break
-        after = page[-1]["submitted_at"]
-    return out
+        new = [o for o in page if key(o) not in seen]
+        if not new:
+            break
+        for o in new:
+            seen[key(o)] = o
+        oldest = min(str(o.get("submitted_at") or "") for o in page)
+        if not oldest or oldest == until:
+            break
+        until = oldest
+    return sorted(seen.values(), key=lambda o: str(o.get("submitted_at") or ""))
 
 
 def broker_state(b: PaperBroker, now: datetime) -> dict:
