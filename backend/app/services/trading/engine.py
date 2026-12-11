@@ -625,7 +625,15 @@ def execute(b: PaperBroker, actions: list[Action]) -> list[dict]:
 # ---------- one run ----------
 
 
-def check_with_analyst(plan, data: dict, state, now: datetime, prev, advise_only: bool = False):
+def check_with_analyst(
+    plan,
+    data: dict,
+    state,
+    now: datetime,
+    prev,
+    advise_only: bool = False,
+    reject_mult: float = 0.0,
+):
     """First round with new entries: Claude reviews them (analyst.py). Later rounds reuse that
     answer; entries it never saw are held back for the next run so nothing skips review."""
     entries = [a for a in plan.actions if a.action in analyst.ENTRY_ACTIONS]
@@ -638,7 +646,7 @@ def check_with_analyst(plan, data: dict, state, now: datetime, prev, advise_only
         for a in unseen:
             plan.skipped.append({"symbol": a.symbol, "reason": "analyst reviews it next run"})
         plan.actions = [a for a in plan.actions if a not in unseen]
-    plan.actions = analyst.apply(plan.actions, prev, plan.skipped, advise_only)
+    plan.actions = analyst.apply(plan.actions, prev, plan.skipped, advise_only, reject_mult)
     return prev
 
 
@@ -694,13 +702,22 @@ def run(
         plan.skipped.extend(skipped)
         plan.actions = vault.filter_entries(plan.actions, rules.never_buy, plan.skipped)
         if not dry_run:
-            review = check_with_analyst(plan, data, state, now, review, cfg.analyst_advise_only)
+            review = check_with_analyst(
+                plan,
+                data,
+                state,
+                now,
+                review,
+                cfg.analyst_advise_only,
+                cfg.analyst_reject_mult,
+            )
             if review is not None and review.decisions:
                 report["analyst"] = {
                     "status": review.status,
                     "market_note": review.market_note,
                     "decisions": review.decisions,
                     "advise_only": cfg.analyst_advise_only,
+                    "reject_mult": cfg.analyst_reject_mult,
                 }
             elif review is not None:
                 report["analyst"] = {"status": review.status}

@@ -231,8 +231,27 @@ def test_advise_only_keeps_full_size_and_notes_verdict():
     assert "shrink x0.25" in kept[1].reason
 
 
-def test_live_rules_use_advice_only_and_wider_crypto_stops():
+def test_reject_mult_keeps_rejected_trades_small():
+    rv = analyst.Review(
+        "reviewed",
+        {
+            "AAA": {"verdict": "reject", "size": 0.0, "reason": "weak catalyst"},
+            "BBB": {"verdict": "shrink", "size": 0.5, "reason": "light volume"},
+            "CCC": {"verdict": "approve", "size": 1.0, "reason": "strong"},
+        },
+    )
+    skipped = []
+    kept = analyst.apply([entry("AAA"), entry("BBB"), entry("CCC")], rv, skipped, reject_mult=0.25)
+    assert [(a.symbol, a.qty) for a in kept] == [("AAA", 10), ("BBB", 20), ("CCC", 40)]
+    assert skipped == []
+    assert "rejected, kept at x0.25 to keep learning (weak catalyst)" in kept[0].reason
+    # without reject_mult a rejection still drops the trade
+    assert [a.symbol for a in analyst.apply([entry("AAA")], rv, [])] == []
+
+
+def test_live_rules_follow_analyst_and_wider_crypto_stops():
     from app.services.trading.config import DEFAULT, LIVE
 
-    assert LIVE.analyst_advise_only and not DEFAULT.analyst_advise_only
+    assert not LIVE.analyst_advise_only and not DEFAULT.analyst_advise_only
+    assert LIVE.analyst_reject_mult == 0.25 and DEFAULT.analyst_reject_mult == 0.0
     assert LIVE.crypto_min_stop_pct == 4.0 and LIVE.crypto_stop_atr_mult == 3.0

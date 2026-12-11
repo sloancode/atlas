@@ -473,9 +473,13 @@ def review(actions: list, data: dict, state: Any, now: datetime, client: Any = N
     )
 
 
-def apply(actions: list, rv: Review, skipped: list, advise_only: bool = False) -> list:
+def apply(
+    actions: list, rv: Review, skipped: list, advise_only: bool = False, reject_mult: float = 0.0
+) -> list:
     """Drop rejected entries and shrink the others. Never adds or enlarges anything.
-    advise_only (paper): keep every trade at full size and only note the verdict."""
+    advise_only (paper): keep every trade at full size and only note the verdict.
+    reject_mult > 0 (paper): a rejected entry still trades, at that fraction of its size, so the
+    bot keeps learning from the trades the analyst dislikes."""
     out = []
     for a in actions:
         d = rv.decisions.get(a.symbol) if a.action in ENTRY_ACTIONS else None
@@ -489,7 +493,10 @@ def apply(actions: list, rv: Review, skipped: list, advise_only: bool = False) -
             out.append(a)
             continue
         size = d["size"]
-        if d["verdict"] == "reject" or size <= 0:
+        rejected = d["verdict"] == "reject" or size <= 0
+        if rejected and reject_mult > 0:
+            size = min(reject_mult, 1.0)
+        elif rejected:
             skipped.append({"symbol": a.symbol, "reason": f"analyst rejected: {d['reason']}"})
             continue
         if size < 1 and a.qty:
@@ -499,8 +506,12 @@ def apply(actions: list, rv: Review, skipped: list, advise_only: bool = False) -
                 skipped.append({"symbol": a.symbol, "reason": "analyst shrank it to nothing"})
                 continue
             a.qty = qty
-            a.reason += f"; analyst: size x{size:g} ({d['reason']})"
+            what = (
+                f"rejected, kept at x{size:g} to keep learning" if rejected else f"size x{size:g}"
+            )
+            a.reason += f"; analyst: {what} ({d['reason']})"
         else:
-            a.reason += f"; analyst approved ({d['reason']})"
+            verdict = "rejected" if rejected else "approved"
+            a.reason += f"; analyst {verdict} ({d['reason']})"
         out.append(a)
     return out
