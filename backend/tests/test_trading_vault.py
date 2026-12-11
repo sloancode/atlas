@@ -201,3 +201,15 @@ def test_advice_only_verdicts_labelled_in_journal():
     }
     [line] = vault.journal_lines(report, NOW)
     assert "would reject (advice only) AAA: weak" in line
+
+
+def test_reject_kept_small_labelled_in_journal():
+    report = {
+        "analyst": {
+            "advise_only": False,
+            "reject_mult": 0.25,
+            "decisions": {"AAA": {"verdict": "reject", "size": 0.0, "reason": "weak"}},
+        }
+    }
+    [line] = vault.journal_lines(report, NOW)
+    assert "analyst reject (kept at x0.25 to keep learning) AAA: weak" in line

@@ -133,6 +133,9 @@ class BotConfig:
     # block or shrink trades, so the bot keeps learning and we can later check whether the
     # trades it disliked really did worse. Owner's choice, 2026-12-08.
     analyst_advise_only: bool = False
+    # When the analyst is followed: 0 = a rejected entry is dropped; above 0 = it still trades
+    # at this fraction of its size (paper: keep learning). Owner's choice, 2026-12-11.
+    analyst_reject_mult: float = 0.0
     alloc_min_cap_share: float = 0.15  # each live stock strategy may use >= 15% of max gross
     alloc_max_cap_share: float = 0.6  # ... and at most 60%
     # Only strategies in entry_kinds share the exposure budget (False = old behaviour, where
@@ -157,7 +160,11 @@ LIVE = replace(
     max_stop_pct=8.0,  # ... at most 8%; risk per trade stays 1%, so positions are smaller
     alloc_pause_mult=0.25,  # a losing strategy keeps trading at 1/4 size instead of stopping
     soft_risk_brakes=True,  # daily-loss / drawdown brakes: 1/4 size instead of no trades
-    analyst_advise_only=True,  # 2026-12-08: analyst logs its opinion, doesn't block (paper)
+    # 2026-12-11: advice-only week showed the analyst's calls were right (trades it would reject
+    # lost $1,476, 2 of 11 won; following it: about -$580 instead of -$2,874). Owner: follow its
+    # shrinks again; rejected trades still go through at 1/4 size so the bot keeps learning.
+    analyst_advise_only=False,
+    analyst_reject_mult=0.25,
     # 2026-12-08: crypto stops were ~2.5% and got hit by normal swings (AAVE, Dec 8). Wider stop;
     # size is still 1% risk per trade and the 10%-per-coin cap, so most coins keep their size.
     crypto_stop_atr_mult=3.0,
