@@ -11,6 +11,11 @@ separate rows. Three sources feed it:
 
 Direction and trading results are kept apart: a forecast can be right about direction and
 still lose as a trade (stopped out first, or the move didn't cover costs).
+
+Every scored forecast also gets one excursion row (schema v11): the best and worst point it
+reached on the way (MFE/MAE, ended early by its stop), and its move compared with the same bet
+on SPY and on its sector ETF over the same days. Reports use these for expectancy, profit
+factor, drawdown and a per-trade Sharpe by group, and for how winners and losers behaved.
 """
 
 from __future__ import annotations
@@ -337,7 +342,96 @@ def score(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, in
             " direction_hit, error_pct, trade_return_pct, note) VALUES (?,?,?,?,?,?,?,?)",
             rows,
         )
-    return {"scored": scored, "unscorable": unscorable, "waiting_for_prices": waiting}
+    return {
+        "scored": scored,
+        "unscorable": unscorable,
+        "waiting_for_prices": waiting,
+        "excursions": measure_excursions(conn, now),
+    }
+
+
+# ---------- excursions and benchmark-relative moves ----------
+
+SECTOR_TO_ETF: dict[str, str] = {}
+for _etf, _sector in universe.SECTOR_ETFS.items():
+    SECTOR_TO_ETF.setdefault(_sector, _etf)  # first listed = the broad XL* fund
+GAVE_BACK_PCT = 2.0  # a loser that was up this much first "gave it back"
+QUALITY_HORIZON = 20  # trade-quality tables use one horizon so no forecast counts twice
+
+
+def _window(f: sqlite3.Row, bars: pd.DataFrame) -> pd.DataFrame:
+    after = bars[bars.index > pd.Timestamp(f["reference_day"])].iloc[: f["horizon_days"]]
+    stop, up = f["stop"], f["direction"] == "up"
+    if stop:
+        hit = after["low"] <= stop if up else after["high"] >= stop
+        if hit.any():
+            after = after.loc[: hit.idxmax()]
+    return after
+
+
+def _period_return(bars: pd.DataFrame, start: str, end) -> float | None:
+    if bars.empty:
+        return None
+    a = bars[bars.index <= pd.Timestamp(start)]
+    b = bars[bars.index <= end]
+    if a.empty or b.empty:
+        return None
+    return (float(b["close"].iloc[-1]) / float(a["close"].iloc[-1]) - 1) * 100
+
+
+def measure_excursions(conn: sqlite3.Connection, now: datetime | None = None) -> int:
+    """One row per scored forecast that has none yet (also fills in older ones once)."""
+    now = now or utcnow()
+    todo = conn.execute(
+        "SELECT f.*, o.actual_return_pct FROM forecasts f JOIN forecast_outcomes o"
+        " ON o.forecast_id = f.id WHERE o.direction_hit IS NOT NULL AND NOT EXISTS"
+        " (SELECT 1 FROM forecast_excursions x WHERE x.forecast_id = f.id)"
+    ).fetchall()
+    cache: dict[str, pd.DataFrame] = {}
+
+    def bars(t: str) -> pd.DataFrame:
+        if t not in cache:
+            cache[t] = market_data.bars(conn, t)
+        return cache[t]
+
+    rows = []
+    for f in todo:
+        w = _window(f, bars(f["ticker"]))
+        if w.empty:
+            continue
+        ref, sign = f["reference_price"], 1 if f["direction"] == "up" else -1
+        hi = (float(w["high"].max()) / ref - 1) * 100
+        lo = (float(w["low"].min()) / ref - 1) * 100
+        mfe, mae = (hi, lo) if sign > 0 else (-lo, -hi)
+        end = bars(f["ticker"]).index[bars(f["ticker"]).index > pd.Timestamp(f["reference_day"])][
+            : f["horizon_days"]
+        ][-1]
+        move = f["actual_return_pct"]
+        spy = _period_return(bars(universe.BENCHMARK), f["reference_day"], end)
+        etf = SECTOR_TO_ETF.get(f["sector"] or "")
+        sec = _period_return(bars(etf), f["reference_day"], end) if etf else None
+        rows.append(
+            (
+                f["id"],
+                iso(now),
+                len(w),
+                round(max(mfe, 0.0), 4),
+                round(min(mae, 0.0), 4),
+                None if spy is None else round(spy, 4),
+                None if spy is None else round(sign * (move - spy), 4),
+                etf if sec is not None else None,
+                None if sec is None else round(sec, 4),
+                None if sec is None else round(sign * (move - sec), 4),
+            )
+        )
+    with conn:
+        conn.executemany(
+            "INSERT INTO forecast_excursions (forecast_id, measured_at, days_held, mfe_pct,"
+            " mae_pct, spy_return_pct, vs_spy_pct, sector_etf, sector_return_pct, vs_sector_pct)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
+    return len(rows)
 
 
 # ---------- reporting ----------
@@ -372,10 +466,73 @@ def _stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
             round(max(0, acc - half) * 100, 1),
             round(min(1, acc + half) * 100, 1),
         ]
+    out.update(_trade_stats(trades, rows))
     conf = [r["confidence"] for r in rows if r["confidence"] is not None]
     if conf:
         out["avg_confidence_pct"] = round(sum(conf) / len(conf) * 100, 1)
     return out
+
+
+def _avg(xs: list[float]) -> float | None:
+    return round(sum(xs) / len(xs), 3) if xs else None
+
+
+def _trade_stats(trades: list[float], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Expectancy, profit factor, drawdown and per-trade Sharpe of a group's trade results
+    (equal size, in forecast order), plus excursions and benchmark-relative moves."""
+    out: dict[str, Any] = {"expectancy_pct": _avg(trades)}
+    wins = sum(t for t in trades if t > 0)
+    losses = -sum(t for t in trades if t < 0)
+    out["profit_factor"] = round(wins / losses, 3) if losses else None
+    if len(trades) >= 2:
+        m = sum(trades) / len(trades)
+        sd = math.sqrt(sum((t - m) ** 2 for t in trades) / (len(trades) - 1))
+        out["sharpe_per_trade"] = round(m / sd, 3) if sd else None
+    cum = peak = dd = 0.0
+    for t in trades:
+        cum += t
+        peak = max(peak, cum)
+        dd = max(dd, peak - cum)
+    out["max_drawdown_pct"] = round(dd, 3) if trades else None
+    x = [r for r in rows if r.get("mfe_pct") is not None]
+    out["avg_mfe_pct"] = _avg([r["mfe_pct"] for r in x])
+    out["avg_mae_pct"] = _avg([r["mae_pct"] for r in x])
+    out["avg_vs_spy_pct"] = _avg([r["vs_spy_pct"] for r in x if r.get("vs_spy_pct") is not None])
+    out["avg_vs_sector_pct"] = _avg(
+        [r["vs_sector_pct"] for r in x if r.get("vs_sector_pct") is not None]
+    )
+    return out
+
+
+def winners_and_losers(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """How winning and losing trades behaved on the way, from their excursions."""
+    x = [r for r in rows if r.get("mfe_pct") is not None and r["trade_return_pct"] is not None]
+    win = [r for r in x if r["trade_return_pct"] > 0]
+    lose = [r for r in x if r["trade_return_pct"] <= 0]
+    gave = [r for r in lose if r["mfe_pct"] >= GAVE_BACK_PCT]
+    return {
+        "winners": {
+            "n": len(win),
+            "avg_trade_pct": _avg([r["trade_return_pct"] for r in win]),
+            "avg_mae_pct": _avg([r["mae_pct"] for r in win]),
+            "avg_mfe_pct": _avg([r["mfe_pct"] for r in win]),
+            "beat_spy_pct": _share([r for r in win if r.get("vs_spy_pct") is not None]),
+        },
+        "losers": {
+            "n": len(lose),
+            "avg_trade_pct": _avg([r["trade_return_pct"] for r in lose]),
+            "avg_mae_pct": _avg([r["mae_pct"] for r in lose]),
+            "avg_mfe_pct": _avg([r["mfe_pct"] for r in lose]),
+            "gave_back_n": len(gave),
+            "beat_spy_pct": _share([r for r in lose if r.get("vs_spy_pct") is not None]),
+        },
+    }
+
+
+def _share(rows: list[dict[str, Any]]) -> float | None:
+    if not rows:
+        return None
+    return round(sum(r["vs_spy_pct"] > 0 for r in rows) / len(rows) * 100, 1)
 
 
 def report(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -384,8 +541,10 @@ def report(conn: sqlite3.Connection) -> dict[str, Any]:
         for r in conn.execute(
             "SELECT f.source, f.ticker, f.sector, f.strategy, f.regime, f.horizon_days,"
             " f.confidence, f.actionable, o.actual_return_pct, o.direction_hit, o.error_pct,"
-            " o.trade_return_pct FROM forecasts f JOIN forecast_outcomes o"
-            " ON o.forecast_id = f.id WHERE o.direction_hit IS NOT NULL"
+            " o.trade_return_pct, x.mfe_pct, x.mae_pct, x.vs_spy_pct, x.vs_sector_pct"
+            " FROM forecasts f JOIN forecast_outcomes o ON o.forecast_id = f.id"
+            " LEFT JOIN forecast_excursions x ON x.forecast_id = f.id"
+            " WHERE o.direction_hit IS NOT NULL ORDER BY f.reference_day, f.id"
         )
     ]
     counts = {
@@ -406,6 +565,13 @@ def report(conn: sqlite3.Connection) -> dict[str, Any]:
             g[str(key(r))].append(r)
         return {k: _stats(v) for k, v in sorted(g.items())}
 
+    def group20(key) -> dict[str, dict[str, Any]]:
+        g: dict[str, list] = defaultdict(list)
+        for r in rows:
+            if r["horizon_days"] == QUALITY_HORIZON:
+                g[str(key(r))].append(r)
+        return {k: _stats(v) for k, v in sorted(g.items())}
+
     return {
         "counts": counts,
         "recorded_by_source": by_source_recorded,
@@ -418,6 +584,14 @@ def report(conn: sqlite3.Connection) -> dict[str, Any]:
         "by_confidence": group(lambda r: _bucket(r["confidence"])),
         "by_ticker": {k: v for k, v in group(lambda r: r["ticker"]).items() if v["n"] >= 5},
         "actionable_only": _stats([r for r in rows if r["actionable"]]),
+        "by_strategy_20d": group20(lambda r: r["strategy"] or "none"),
+        "by_regime_20d": group20(lambda r: r["regime"] or "unknown"),
+        "by_source_20d": group20(lambda r: r["source"]),
+        "winners_and_losers": {
+            f"{h} days": winners_and_losers([r for r in rows if r["horizon_days"] == h])
+            for h in HORIZONS
+            if any(r["horizon_days"] == h for r in rows)
+        },
     }
 
 
@@ -443,6 +617,53 @@ def _table(title: str, groups: dict[str, dict[str, Any]], limit: int | None = No
         lines.append(
             f"| {k} | {s['n']} | {acc} | {s['avg_move_pct']} | {s['trade_win_rate_pct']} "
             f"| {s['avg_trade_pct']} | {err} | {judge} |"
+        )
+    return [*lines, ""]
+
+
+def _quality_table(title: str, groups: dict[str, dict[str, Any]]) -> list[str]:
+    lines = [f"### {title}", ""]
+    if not groups:
+        return [*lines, "_No scored 20-day forecasts yet._", ""]
+    lines += [
+        "| Group | Scored | Expectancy % | Profit factor | Sharpe per trade | Max drawdown % "
+        "| Avg MFE % | Avg MAE % | vs SPY % | vs sector % | Judge? |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+
+    def f(v):
+        return "n/a" if v is None else v
+
+    for k, s in sorted(groups.items(), key=lambda kv: -kv[1]["n"]):
+        judge = "yes" if s["enough"] else f"too few (<{MIN_SAMPLE})"
+        lines.append(
+            f"| {k} | {s['n']} | {f(s.get('expectancy_pct'))} | {f(s.get('profit_factor'))} "
+            f"| {f(s.get('sharpe_per_trade'))} | {f(s.get('max_drawdown_pct'))} "
+            f"| {f(s.get('avg_mfe_pct'))} | {f(s.get('avg_mae_pct'))} "
+            f"| {f(s.get('avg_vs_spy_pct'))} | {f(s.get('avg_vs_sector_pct'))} | {judge} |"
+        )
+    return [*lines, ""]
+
+
+def _wl_lines(wl: dict[str, dict[str, Any]]) -> list[str]:
+    lines = ["## Winners and losers", ""]
+    if not wl:
+        return [*lines, "_No scored forecasts yet._", ""]
+    lines += [
+        "MFE = best point reached on the way, MAE = worst. A loser that was up "
+        f"{GAVE_BACK_PCT}%+ first gave back a gain (an exit question); a winner with a deep MAE "
+        "survived a lot of risk (a stop question).",
+        "",
+        "| Horizon | Winners | Avg win % | Winners' avg MAE % | Losers | Avg loss % "
+        "| Losers' avg MFE % | Gave back a gain | Beat SPY: winners / losers % |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for h, d in wl.items():
+        w, lo = d["winners"], d["losers"]
+        lines.append(
+            f"| {h} | {w['n']} | {w['avg_trade_pct']} | {w['avg_mae_pct']} | {lo['n']} "
+            f"| {lo['avg_trade_pct']} | {lo['avg_mfe_pct']} | {lo['gave_back_n']} "
+            f"| {w['beat_spy_pct']} / {lo['beat_spy_pct']} |"
         )
     return [*lines, ""]
 
@@ -496,6 +717,17 @@ def notes_body(rep: dict[str, Any], now: datetime) -> tuple[dict[str, Any], str]
     lines += _table("By market regime", rep["by_regime"])
     lines += _table("By sector", rep["by_sector"])
     lines += _table("By ticker (5+ scored, top 25)", rep["by_ticker"], limit=25)
+    lines += [
+        "## Trade quality (20-day horizon)",
+        "",
+        "One result per forecast, equal size, in date order, after costs. vs SPY / vs sector = "
+        "the forecast's move minus the same bet on SPY or its sector ETF (stock-specific skill).",
+        "",
+    ]
+    lines += _quality_table("By source", rep.get("by_source_20d") or {})
+    lines += _quality_table("By strategy", rep.get("by_strategy_20d") or {})
+    lines += _quality_table("By market regime", rep.get("by_regime_20d") or {})
+    lines += _wl_lines(rep.get("winners_and_losers") or {})
     props = {
         "kind": "dashboard",
         "dashboard": "intelligence",

@@ -223,3 +223,86 @@ def test_old_fills_skip_horizons_that_already_ended(conn):
     truth.import_live_fills(conn, FakeBroker(orders), NOW)
     hs = sorted(r[0] for r in conn.execute("SELECT horizon_days FROM forecasts"))
     assert hs == [20, 60]
+
+
+def test_excursions_and_benchmark_moves_are_measured_once(conn, tmp_path):
+    # AAA rises to 112 intraday, dips to 97, ends 105 after 20 days; SPY +2%; XLK +1%
+    closes = [100.0] * 30 + [98.0, 103.0, 112.0] + [105.0] * 97
+    df = frame(closes, end="2026-09-30")
+    lows, highs = df["low"].copy(), df["high"].copy()
+    lows.iloc[30], highs.iloc[32] = 97.0, 112.0
+    df["low"], df["high"] = lows, highs
+    put(conn, "AAA", df)
+    put(conn, "SPY", frame([100.0] * 30 + [102.0] * 100, end="2026-09-30"))
+    put(conn, "XLK", frame([100.0] * 30 + [101.0] * 100, end="2026-09-30"))
+    s = scan(day=str(df.index[29].date()))
+    truth.record_scan(conn, s, NOW)
+    first = truth.score(conn, datetime(2026, 12, 1, tzinfo=UTC))
+    assert first["excursions"] == len(truth.HORIZONS)
+    assert truth.measure_excursions(conn) == 0  # never measured twice
+    x = conn.execute(
+        "SELECT x.* FROM forecast_excursions x JOIN forecasts f ON f.id = x.forecast_id"
+        " WHERE f.horizon_days = 20"
+    ).fetchone()
+    assert x["mfe_pct"] == pytest.approx(12.56) and x["mae_pct"] == pytest.approx(-3.0)
+    assert x["spy_return_pct"] == pytest.approx(2.0) and x["vs_spy_pct"] == pytest.approx(3.0)
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        conn.execute("UPDATE forecast_excursions SET mfe_pct = 0")
+    rep = truth.report(conn)
+    q = rep["by_strategy_20d"]["pullback"]
+    assert q["n"] == 1 and q["avg_mfe_pct"] == pytest.approx(12.56)
+    assert q["expectancy_pct"] == pytest.approx(5.0 - truth.COST_PCT)
+    assert q["profit_factor"] is None and q["max_drawdown_pct"] == 0
+    wl = rep["winners_and_losers"]["20 days"]
+    assert wl["winners"]["n"] == 1 and wl["winners"]["beat_spy_pct"] == 100.0
+    text = (tmp_path / truth.write_dashboard(tmp_path, rep, NOW)).read_text()
+    assert "## Trade quality (20-day horizon)" in text and "## Winners and losers" in text
+
+
+def test_short_excursions_flip_and_sector_etf_is_used(conn):
+    closes = [100.0] * 30 + [104.0, 95.0, 90.0] + [92.0] * 97
+    df = frame(closes, end="2026-09-30")
+    put(conn, "AAPL", df)
+    put(conn, "XLK", frame([100.0] * 30 + [99.0] * 100, end="2026-09-30"))
+    put(conn, "SPY", frame([100.0] * 130, end="2026-09-30"))
+    truth._insert(
+        conn,
+        [
+            {
+                "id": "fc-short-1",
+                "source": "research",
+                "ticker": "AAPL",
+                "strategy": "test",
+                "direction": "down",
+                "horizon_days": 20,
+                "due_at": truth._due(str(df.index[29].date()), 20),
+                "reference_price": 100.0,
+                "reference_day": str(df.index[29].date()),
+                "actionable": 1,
+                "model_version": "t",
+                "data_timestamp": "x",
+                "created_at": "2026-05-01T00:00:00+00:00",
+            }
+        ],
+    )
+    truth.score(conn, datetime(2026, 12, 1, tzinfo=UTC))
+    x = conn.execute("SELECT * FROM forecast_excursions").fetchone()
+    assert x["mfe_pct"] > 9 and x["mae_pct"] < -3  # fell (good for a short) after a pop
+    assert x["sector_etf"] == "XLK" and x["vs_sector_pct"] == pytest.approx(8 - 1, abs=0.01)
+    assert truth.winners_and_losers([]) == {
+        "winners": {
+            "n": 0,
+            "avg_trade_pct": None,
+            "avg_mae_pct": None,
+            "avg_mfe_pct": None,
+            "beat_spy_pct": None,
+        },
+        "losers": {
+            "n": 0,
+            "avg_trade_pct": None,
+            "avg_mae_pct": None,
+            "avg_mfe_pct": None,
+            "gave_back_n": 0,
+            "beat_spy_pct": None,
+        },
+    }

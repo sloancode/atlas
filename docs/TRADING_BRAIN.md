@@ -57,7 +57,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v10)
+## Database tables (schema v11)
 
 | Table | Holds |
 |---|---|
@@ -70,6 +70,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `records_fts` | keyword search index (BM25) |
 | `predictions`, `prediction_outcomes` | measurable forecasts with a fixed horizon, and their scores |
 | `forecasts`, `forecast_outcomes` | truth engine: one row per idea and horizon (1/5/20/60 days), and its score |
+| `forecast_excursions` | per scored forecast: MFE/MAE and its move vs SPY and its sector ETF |
 | `llm_calls` | every research-side Claude attempt: agent, task, model, prompt version, tokens, cost, status |
 | `adversarial_reviews` | each challenge of a proposed trade, the rebuttal, and the verdict before and after |
 | `strategy_stages` | strategy promotion history: one row per stage per assessment, plus owner approvals |
@@ -323,6 +324,14 @@ against real prices. Forecasts and scores are append-only; a forecast is never e
   move, trade win rate and average trade, by source, horizon, strategy, sector, regime,
   confidence band, ticker (5+ scored) and actionable-only. Any group under 30 scored forecasts
   is labelled too small. Nothing is shown until a horizon has passed.
+- **Excursions and benchmarks** (schema v11, `forecast_excursions`, filled once per scored
+  forecast, older ones included on the first run): MFE and MAE (best and worst point reached,
+  ended early by the stop), SPY's and the sector ETF's move over the same days, and the
+  forecast's direction-signed move minus the same bet on each (stock-specific skill).
+- **Trade quality** (20-day horizon only, so a forecast never counts twice): expectancy,
+  profit factor, per-trade Sharpe, max drawdown of the summed trades, average MFE/MAE and vs
+  SPY/sector, by source, strategy and regime. **Winners and losers** per horizon: winners'
+  average MAE (risk survived) and losers' average MFE and how many were up 2%+ before losing.
 - **Limits.** The older `predictions` table (2 per research idea) keeps running alongside it.
   Scan forecasts have no confidence or stop; live-bot forecasts have no expected move or stop.
 

@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -43,6 +43,7 @@ APPEND_ONLY = (
     "strategy_stages",
     "record_quality",
     "portfolio_risk",
+    "forecast_excursions",
 )
 
 SCHEMA = """
@@ -497,6 +498,24 @@ CREATE TABLE IF NOT EXISTS portfolio_risk (
 CREATE INDEX IF NOT EXISTS portfolio_risk_s ON portfolio_risk(scope, id);
 """
 
+SCHEMA_V11 = """
+-- How far each scored forecast went for and against it on the way (MFE/MAE), and how it did
+-- against SPY and its sector ETF over the same days. Measured once from stored prices, next to
+-- the outcome (outcomes themselves are never rewritten). Signed for the forecast's direction.
+CREATE TABLE IF NOT EXISTS forecast_excursions (
+    forecast_id TEXT PRIMARY KEY REFERENCES forecasts(id),
+    measured_at TEXT NOT NULL,
+    days_held INTEGER NOT NULL,
+    mfe_pct REAL NOT NULL,           -- best point reached, in the forecast's favor
+    mae_pct REAL NOT NULL,           -- worst point reached, against it (<= 0)
+    spy_return_pct REAL,             -- SPY over the same days (NULL: no SPY prices)
+    vs_spy_pct REAL,                 -- direction-signed move minus the same bet on SPY
+    sector_etf TEXT,
+    sector_return_pct REAL,
+    vs_sector_pct REAL
+);
+"""
+
 MIGRATIONS = {
     1: SCHEMA,
     2: SCHEMA_V2,
@@ -508,6 +527,7 @@ MIGRATIONS = {
     8: SCHEMA_V8,
     9: SCHEMA_V9,
     10: SCHEMA_V10,
+    11: SCHEMA_V11,
 }
 
 
