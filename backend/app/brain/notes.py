@@ -470,6 +470,12 @@ METRIC_ROWS = (
 )
 
 
+def significance_min() -> str:
+    from app.brain.significance import MIN_DSR
+
+    return f"{MIN_DSR:.2f}"
+
+
 def strategy_note(
     desc: Mapping[str, Any], rules: Mapping[str, str], result: Mapping[str, Any], when: datetime
 ) -> tuple[dict[str, Any], str]:
@@ -533,6 +539,33 @@ def strategy_note(
         f"Walk-forward: {wf.get('windows', 0)} windows, {wf.get('combos_tried', 0)} parameter runs tried "
         "(more tries = more chance of a lucky result).",
     ]
+    sig = (splits.get("test") or {}).get("significance") or {}
+    if sig:
+        d, led = sig.get("deflated_sharpe") or {}, sig.get("ledger") or {}
+        bs = sig.get("bootstrap") or {}
+        diff, mc = bs.get("sharpe_minus_spy") or {}, bs.get("monte_carlo") or {}
+        body += [
+            "",
+            "## Luck check (test period)",
+            "",
+            f"- **Tries so far:** {led.get('trials')} strategy/parameter runs across"
+            f" {led.get('strategy_versions')} strategy versions. Luck alone would reach a Sharpe"
+            f" of about {_fmt(d.get('luck_hurdle_sharpe'))}.",
+            f"- **Deflated Sharpe:** {_fmt(d.get('probability'))} chance the edge is real"
+            f" (need {significance_min()}){'' if d.get('probability') is not None else ': ' + str(d.get('why'))}.",
+        ]
+        if diff:
+            body.append(
+                f"- **Sharpe minus SPY (95% range, {bs.get('reps')} resamples):**"
+                f" {diff['low']} to {diff['high']}; above zero in"
+                f" {diff['share_above_zero']:.0%} of resamples."
+            )
+        if mc:
+            body.append(
+                f"- **Monte Carlo:** return {mc['return_pct']['p5']}% (bad case) to"
+                f" {mc['return_pct']['p95']}% (good case); max drawdown typically"
+                f" {mc['max_drawdown_pct']['p50']}%, bad case {mc['max_drawdown_pct']['p95']}%."
+            )
     if reg_lines:
         body += [
             "",

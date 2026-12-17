@@ -5,7 +5,10 @@ Verdict rules (all must hold on data the strategy was NOT tuned on):
   * at least MIN_TRADES trades out of sample;
   * positive return after costs and profit factor >= MIN_PROFIT_FACTOR;
   * Sharpe at least the benchmark's (buy and hold SPY) over the same days;
-  * max drawdown no worse than MAX_DD_MULT x the benchmark's.
+  * max drawdown no worse than MAX_DD_MULT x the benchmark's;
+  * not explainable as luck (significance.py): deflated Sharpe probability >= 95% given every
+    strategy and parameter set ever tried, and the bootstrap 95% range of (Sharpe - SPY's)
+    above zero.
 Passing means "worth paper-testing", never "proven". Nothing here changes live trading.
 """
 
@@ -22,7 +25,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.brain import metrics, swing
+from app.brain import metrics, significance, swing
 from app.brain.db import iso, utcnow
 from app.brain.memory import new_id
 
@@ -80,6 +83,7 @@ def verdict(oos: dict[str, Any]) -> tuple[str, list[str]]:
     dd, bdd = oos.get("max_drawdown_pct") or 0, bench.get("max_drawdown_pct") or 0
     if bdd and dd > MAX_DD_MULT * bdd:
         reasons.append(f"drawdown {dd}% worse than {MAX_DD_MULT}x buy-and-hold ({bdd}%)")
+    reasons += significance.reasons(oos.get("significance"))
     return ("validated" if not reasons else "not validated"), reasons
 
 
@@ -104,6 +108,11 @@ def by_regime(result: swing.Result, labels: pd.Series) -> dict[str, dict[str, fl
             "annualized_pct": round(float(g.r.mean()) * metrics.DAYS * 100, 2),
         }
     return out
+
+
+def _bench_returns(res: swing.Result) -> list[float]:
+    s = pd.Series(res.benchmark_equity, index=pd.to_datetime(res.days))
+    return s.pct_change().dropna().tolist()
 
 
 def _grid(strat: swing.Strategy, grid: dict[str, list] | None) -> list[swing.Strategy]:
@@ -255,6 +264,14 @@ def evaluate(
         m = res.metrics()
         if name == "test":
             m["by_regime"] = by_regime(res, labels)
+            m["significance"] = significance.check(
+                conn,
+                res.daily_returns().tolist(),
+                _bench_returns(res),
+                f"{strat.name}@{strat.version}",
+                m.get("sharpe"),
+                grid,
+            )
         out["splits"][name] = {"period": [a, b], **m}
         save(conn, strat, name, a, b, m, cfg, now=now)
     wf = walk_forward(panel, strat, days, grid=grid, cfg=cfg, earnings=earnings, sue=sue)

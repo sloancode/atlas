@@ -174,6 +174,16 @@ def main(argv: list[str] | None = None) -> int:
                     f"{n:18} test return {t.get('total_return_pct')}%  sharpe {t.get('sharpe')}"
                     f"  trades {t.get('trades')}  -> {res.get('verdict', res.get('error'))}"
                 )
+                d = (t.get("significance") or {}).get("deflated_sharpe") or {}
+                b = ((t.get("significance") or {}).get("bootstrap") or {}).get(
+                    "sharpe_minus_spy"
+                ) or {}
+                if d or b:
+                    print(
+                        f"{'':18} luck check: deflated Sharpe {d.get('probability')}"
+                        f" (tries {(t['significance'].get('ledger') or {}).get('trials')}),"
+                        f" Sharpe-SPY 95% range {b.get('low')}..{b.get('high')}"
+                    )
             if cfg.vault_dir is not None:
                 paths = notes.write_strategy_notes(
                     cfg.vault_dir, results, swing.STRATEGIES, swing.RULES, db.utcnow()
