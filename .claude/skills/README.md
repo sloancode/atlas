@@ -98,3 +98,38 @@ installed. Both write their files to a `trader/` folder, which is git-ignored. T
 Left out: trader-broker (places orders through an Alpaca connector; the bot already trades on its own) and
 trader-risk, trader-news, trader-budget, trader-rebalance, trader-tax, trader-copycat, trader-screener,
 trader-alerts (long-term manual investing tools, or things the bot already does in code).
+
+---
+
+# Validation and cost-realism skills (Dec 17, 2026)
+
+Added to fill gaps found in the Dec 17 audit: Atlas had no multiple-testing correction, no
+market-vs-edge split, and no check of modeled costs against real fills. All 8 were read before
+being added (not run). None has hooks, an MCP server, an install step, API keys or network calls.
+
+From [tradermonty/claude-trading-skills](https://github.com/tradermonty/claude-trading-skills) at commit
+`405c5a8` (MIT, same license text as `THIRD_PARTY_LICENSE_tradermonty.txt`). Python standard library only, offline:
+
+| Skill | Helps with |
+|---|---|
+| trading-strategy-auditor | Independent audit of a finished backtest: recomputes metrics, deflated Sharpe, paired bootstrap vs a baseline, exposure-matched control. Always ends "research only; not approval to trade" |
+| residual-edge-analyzer | Splits a strategy's returns into market/sector exposure and leftover edge (OLS with HAC t-stats, rolling stability, by regime) |
+
+From [Kryhr/26-quant-trading-skills](https://github.com/Kryhr/26-quant-trading-skills) at commit
+`80c2f86` (MIT, see `THIRD_PARTY_LICENSE_kryhr.txt`). Markdown method guides only, no code:
+
+| Skill | Helps with |
+|---|---|
+| statistical-significance-and-deflated-metrics | Correcting a Sharpe for how many variants were tried (deflated Sharpe, PBO) |
+| lookahead-bias-detection-methodology | Mechanical tests that catch lookahead bias in a backtest |
+| transaction-cost-and-market-impact-modeling | Costs tied to spread, volatility and order size; 1.5x/2x/3x cost stress |
+| backtest-vs-broker-fill-reconciliation | Comparing simulated fills with the paper account's real fills |
+| live-vs-backtest-drift-monitoring | Deciding when live results have drifted outside the backtest's expected range |
+| monte-carlo-trade-resampling-and-drawdown-distribution | Bootstrap drawdown and return bands instead of one backtest path |
+
+The Kryhr guides link to sibling skills that were not copied (for example overfitting-and-robustness-checks);
+those links simply don't resolve. `backtest-expert` and `walk-forward-validation` above cover the same ground.
+
+Left out on purpose: brainbytes-dev/everything-claude-trading (hooks run Node scripts on every edit; MCP config
+starts unpinned `npx` servers, some needing paid keys), HyperFrequency/skills (no license; live crypto trading),
+and tradermonty skills that need an FMP key or duplicate what Atlas already has.
