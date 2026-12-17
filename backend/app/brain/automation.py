@@ -19,6 +19,7 @@ from typing import Any
 from app.brain import (
     activity,
     adversary,
+    attribution,
     dashboards,
     db,
     embeddings,
@@ -148,6 +149,7 @@ def run_daily(
         )
         paths.append(reports.write(vault, *reports.dashboard(conn, day, now), now))
         paths.append(truth.write_dashboard(vault, truth.report(conn), now))
+        paths.append(attribution.write_note(vault, attribution.run(conn), now))
         paths.append(llm.write_note(vault, llm.status(conn, now), now))
         if learned:
             paths.append(lessons.write_note(vault, learned, now))

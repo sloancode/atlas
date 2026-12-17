@@ -25,7 +25,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.brain import metrics, significance, swing
+from app.brain import attribution, metrics, significance, swing
 from app.brain.db import iso, utcnow
 from app.brain.memory import new_id
 
@@ -264,6 +264,9 @@ def evaluate(
         m = res.metrics()
         if name == "test":
             m["by_regime"] = by_regime(res, labels)
+            m["attribution"] = attribution.alpha_beta(
+                res.daily_returns().tolist(), _bench_returns(res)
+            )
             m["significance"] = significance.check(
                 conn,
                 res.daily_returns().tolist(),

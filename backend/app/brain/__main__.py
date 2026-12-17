@@ -25,6 +25,7 @@ from datetime import date, timedelta
 from app.brain import (
     activity,
     adversary,
+    attribution,
     automation,
     dashboards,
     db,
@@ -78,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
             "dashboards",
             "vault",
             "lessons",
+            "attribution",
         ],
     )
     p.add_argument(
@@ -548,6 +550,27 @@ def main(argv: list[str] | None = None) -> int:
                 {"note": n.path, "stocks": n.tickers or "none (general note)"} for n in found[:30]
             ]
             print(json.dumps(out, indent=2))
+            return 0
+        if args.command == "attribution":
+            truth.score(conn)
+            rep = attribution.run(conn)
+            for st in rep["strategies"]:
+                print(
+                    f"{st['strategy_version']:24} "
+                    + (
+                        st["error"]
+                        if "error" in st
+                        else f"beta {st['beta']}  alpha {st['alpha_annual_pct']}%/yr"
+                        f"  t {st['alpha_t']}  edge {st['edge']}"
+                    )
+                )
+            for k, g in rep["predictions"]["groups"].items():
+                print(
+                    f"{k:30} n={g['n']:4} market {g['avg_market_pct']}%  sector"
+                    f" {g['avg_sector_pct']}%  stock {g['avg_stock_pct']}%"
+                )
+            if cfg.vault_dir is not None:
+                print(f"note: {attribution.write_note(cfg.vault_dir, rep)}")
             return 0
         if args.command == "lessons":
             root = cfg.vault_dir.parent if cfg.vault_dir else None

@@ -102,6 +102,7 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain readiness  # the gates before real paper orders are proposed
 .venv/bin/python -m app.brain truth    # score due forecasts, write the Intelligence dashboard
 .venv/bin/python -m app.brain claude   # research Claude spend and calls (--check: one tiny paid call)
+.venv/bin/python -m app.brain attribution  # market vs sector vs real edge, strategies and predictions
 .venv/bin/python -m app.brain promote  # walk every strategy through the promotion stages (after backtest)
 .venv/bin/python -m app.brain promote momentum --approve --by NAME  # owner approval, stage 6
 .venv/bin/python -m app.brain memory index  # embed new memory records (local model)
@@ -334,6 +335,18 @@ against real prices. Forecasts and scores are append-only; a forecast is never e
   average MAE (risk survived) and losers' average MFE and how many were up 2%+ before losing.
 - **Limits.** The older `predictions` table (2 per research idea) keeps running alongside it.
   Scan forecasts have no confidence or stop; live-bot forecasts have no expected move or stop.
+
+## Attribution (`brain attribution`, also in the daily run)
+
+`app/brain/attribution.py`, note `06-Performance/Attribution.md`. Reports only.
+- **Strategies:** each backtest's test-period daily returns regressed on SPY's (OLS, Newey-West
+  HAC standard error, 5 lags): beta, the market's share of the return, leftover alpha per year
+  and its t-stat. Edge counts as "likely" only at t >= 2. Stored with the test backtest and shown
+  on each strategy note.
+- **Predictions** (20-day horizon, from the truth engine's excursions): each move split into
+  market (same bet on SPY), sector (sector ETF minus SPY) and stock-specific (stock minus its
+  ETF), averaged per source and strategy; wins and losses counted by their biggest part. The live
+  paper bot's latest 20 scored entries are listed one by one.
 
 ## Research-side Claude layer (phase 2-H core)
 
