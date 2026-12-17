@@ -551,9 +551,23 @@ days) is split 60/20/20 into train, validation and test, and a walk-forward run 
 252 days, trade the next 63, step 63) with at most 9 parameter combinations. The test period
 is split by SPY regime (up/down x calm/volatile). The verdict is "validated" only if, out of
 sample: 30+ trades, positive after costs, profit factor >= 1.1, Sharpe >= buy-and-hold SPY,
-drawdown <= 1.5x SPY's. Passing means "worth paper-testing", nothing more, and never changes
-live trading. Every run is stored in `backtests` (with its full config and code version) and
+drawdown <= 1.5x SPY's, and it passes the luck check below. Passing means "worth
+paper-testing", nothing more, and never changes live trading. Every run is stored in `backtests` (with its full config and code version) and
 the strategy in `strategy_versions`; notes go to `04-Strategies/` in the vault.
+
+**Luck check** (`significance.py`, multiple-testing guard): the more strategies and
+settings are tried, the better the best one looks by chance. Every test period gets:
+- a **deflated Sharpe** (Bailey & Lopez de Prado): the chance the true Sharpe beats what
+  luck alone would reach after N tries, where N counts every strategy version ever stored in
+  `backtests` times its walk-forward grid (promotion's stress runs don't count). Needs 95%+.
+- a **paired block bootstrap** (2,000 resamples, 20-day blocks, fixed seed): the 95% range
+  of (strategy Sharpe minus SPY's). Its low end must be above zero.
+- **Monte Carlo bands** from the same resamples: bad-case (5th percentile) return and
+  95th-percentile max drawdown, shown on the strategy note (report only, not a gate).
+
+Results are stored in the test backtest's metrics, printed by `brain backtest`, and shown
+under "Luck check" on each strategy note. Older stored backtests have no luck check, so they
+read "not validated" until `brain backtest` runs again.
 
 Metrics: total and annual return, max drawdown, Sharpe, Sortino, profit factor, win rate,
 average win and loss, expectancy, trades, average hold, turnover, exposure, costs, and the

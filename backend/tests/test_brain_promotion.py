@@ -24,6 +24,13 @@ def conn():
     c.close()
 
 
+LUCK_CHECK_PASSED = {
+    "ledger": {"trials": 15, "strategy_versions": 15},
+    "deflated_sharpe": {"probability": 0.98, "luck_hurdle_sharpe": 0.9},
+    "bootstrap": {"sharpe_minus_spy": {"low": 0.05, "high": 0.9, "share_above_zero": 0.98}},
+}
+
+
 def store(conn, strat=MOM, split="test", **m):
     base = {
         "total_return_pct": 15.0,
@@ -36,6 +43,7 @@ def store(conn, strat=MOM, split="test", **m):
             "up/calm": {"days": 100, "annualized_pct": 20.0},
             "down/volatile": {"days": 40, "annualized_pct": -5.0},
         },
+        "significance": LUCK_CHECK_PASSED,
     }
     base.update(m)
     extra = None

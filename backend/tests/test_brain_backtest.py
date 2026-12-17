@@ -233,6 +233,11 @@ def test_verdict_rules():
         "max_drawdown_pct": 10,
         "benchmark": {"sharpe": 0.8, "max_drawdown_pct": 12},
     }
+    lucky = {
+        "deflated_sharpe": {"probability": 0.99},
+        "bootstrap": {"sharpe_minus_spy": {"low": 0.1, "high": 1.0}},
+    }
+    good["significance"] = lucky
     assert validation.verdict(good) == ("validated", [])
     v, why = validation.verdict({**good, "trades": 5, "sharpe": 0.5})
     assert v == "not validated" and len(why) == 2
