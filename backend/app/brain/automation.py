@@ -20,6 +20,7 @@ from app.brain import (
     activity,
     adversary,
     attribution,
+    costs,
     dashboards,
     db,
     embeddings,
@@ -78,6 +79,7 @@ def run_daily(
     if scan and "candidates" in scan:
         out["scan_forecasts"] = step("forecasts", lambda: truth.record_scan(conn, scan, now))
     out["live_trades"] = step("live_trades", lambda: truth.import_live_fills(conn, broker, now))
+    out["fill_costs"] = step("fill_costs", lambda: costs.run(conn, broker, now))
     day = (
         scan["day"] if scan and "day" in scan else research.last_close_day(broker, now).isoformat()
     )
@@ -150,6 +152,7 @@ def run_daily(
         paths.append(reports.write(vault, *reports.dashboard(conn, day, now), now))
         paths.append(truth.write_dashboard(vault, truth.report(conn), now))
         paths.append(attribution.write_note(vault, attribution.run(conn), now))
+        paths.append(costs.write_note(vault, conn, now))
         paths.append(llm.write_note(vault, llm.status(conn, now), now))
         if learned:
             paths.append(lessons.write_note(vault, learned, now))

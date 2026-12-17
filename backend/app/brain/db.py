@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -44,6 +44,7 @@ APPEND_ONLY = (
     "record_quality",
     "portfolio_risk",
     "forecast_excursions",
+    "fill_costs",
 )
 
 SCHEMA = """
@@ -516,6 +517,28 @@ CREATE TABLE IF NOT EXISTS forecast_excursions (
 );
 """
 
+SCHEMA_V12 = """
+-- What each paper-account fill really cost vs a reference price (quote midpoint at submission,
+-- the stop, or the limit). Positive slippage_bps = cost. One row per filled order, never edited.
+CREATE TABLE IF NOT EXISTS fill_costs (
+    order_id TEXT PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    side TEXT,
+    role TEXT NOT NULL CHECK (role IN ('entry', 'exit')),
+    order_type TEXT,
+    submitted_at TEXT,
+    filled_at TEXT NOT NULL,
+    qty REAL NOT NULL,
+    fill_price REAL NOT NULL,
+    reference_price REAL,            -- NULL: nothing to compare with (no quote found)
+    reference_kind TEXT NOT NULL,    -- quote_mid | stop | limit | other
+    slippage_bps REAL,
+    notional REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS fill_costs_t ON fill_costs(filled_at);
+"""
+
 MIGRATIONS = {
     1: SCHEMA,
     2: SCHEMA_V2,
@@ -528,6 +551,7 @@ MIGRATIONS = {
     9: SCHEMA_V9,
     10: SCHEMA_V10,
     11: SCHEMA_V11,
+    12: SCHEMA_V12,
 }
 
 

@@ -27,6 +27,7 @@ from app.brain import (
     adversary,
     attribution,
     automation,
+    costs,
     dashboards,
     db,
     embeddings,
@@ -80,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
             "vault",
             "lessons",
             "attribution",
+            "costs",
         ],
     )
     p.add_argument(
@@ -550,6 +552,31 @@ def main(argv: list[str] | None = None) -> int:
                 {"note": n.path, "stocks": n.tickers or "none (general note)"} for n in found[:30]
             ]
             print(json.dumps(out, indent=2))
+            return 0
+        if args.command == "costs":
+            try:
+                broker = pipeline.broker_from_env()
+            except Exception as exc:  # noqa: BLE001
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            print(json.dumps(costs.run(conn, broker, days=args.days or 30), default=str))
+            rep = costs.report(conn)
+            m = rep["market_orders"]
+            print(
+                f"verdict: {rep['verdict']}"
+                + (
+                    f" (median {m['median_bps']} bps, {m['n']} market orders;"
+                    f" model {rep['model_bps']:g})"
+                    if m["n"]
+                    else ""
+                )
+            )
+            for k, g in rep["groups"].items():
+                print(f"  {k:22} n={g['n']:4} median {g['median_bps']} bps  p90 {g['p90_bps']}")
+            if rep["recommendation"]:
+                print(rep["recommendation"])
+            if cfg.vault_dir is not None:
+                print(f"note: {costs.write_note(cfg.vault_dir, conn)}")
             return 0
         if args.command == "attribution":
             truth.score(conn)
