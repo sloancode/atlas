@@ -57,7 +57,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v12)
+## Database tables (schema v13)
 
 | Table | Holds |
 |---|---|

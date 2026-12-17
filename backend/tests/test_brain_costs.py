@@ -54,17 +54,39 @@ def test_each_order_type_has_its_reference_and_is_stored_once():
         conn.execute("DELETE FROM fill_costs")
 
 
-def test_missing_quote_is_kept_unpriced_never_invented():
+def test_missing_quote_is_retried_then_kept_unpriced_never_invented():
     conn = db.connect(":memory:")
 
     def boom(symbol, at):
         raise RuntimeError("HTTP 429")
 
-    costs.record(conn, [order(1), order(2)], lambda s, a: None, NOW)
-    costs.record(conn, [order(3)], boom, NOW)
+    assert costs.record(conn, [order(1), order(2)], lambda s, a: None, NOW) == 0  # retry later
+    assert costs.record(conn, [order(3)], boom, NOW) == 0
+    later = datetime(2026, 12, 30, tzinfo=UTC)  # past the retry window: kept, unpriced
+    assert costs.record(conn, [order(1), order(3)], boom, later) == 2
     rep = costs.report(conn)
-    assert rep["unpriced"] == 3 and rep["market_orders"]["n"] == 0
+    assert rep["unpriced"] == 2 and rep["market_orders"]["n"] == 0
     assert rep["verdict"] == "too few fills to judge"
+
+
+def test_v12_unpriced_market_rows_are_cleared_once_and_guard_restored(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "b.db"
+    c = db.connect(path)
+    c.executemany(
+        "INSERT INTO fill_costs (order_id, recorded_at, symbol, role, filled_at, qty,"
+        " fill_price, reference_price, reference_kind, slippage_bps, notional)"
+        " VALUES (?, 'x', 'AAA', 'entry', 'x', 1, 100, ?, ?, ?, 100)",
+        [("bad", None, "quote_mid", None), ("stop", 95, "stop", 50.0)],
+    )
+    c.commit()
+    c.execute("PRAGMA user_version = 12")
+    c.close()
+    c = db.connect(path)
+    assert [r[0] for r in c.execute("SELECT order_id FROM fill_costs")] == ["stop"]
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        c.execute("DELETE FROM fill_costs")
 
 
 def test_recommends_only_with_enough_fills_and_clearly_higher_costs(tmp_path):
@@ -90,6 +112,7 @@ class FakeBroker:
         if path == "/v2/orders":
             assert params["status"] == "closed"
             return [order(1)]
+        assert params["start"] < params["end"] and params["sort"] == "desc"
         return {"quotes": [{"bp": 99.9, "ap": 100.1}]}
 
 
