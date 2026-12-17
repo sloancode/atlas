@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from app.brain import notes
 from app.brain.db import iso, utcnow
@@ -33,6 +34,8 @@ NOTE_PATH = "06-Performance/Execution costs.md"
 MODEL_BPS = 10.0  # swing.SimConfig.slippage_bps and truth.COST_PCT / 2
 MIN_FILLS = 30
 HIGHER_BY = 1.25  # recommend a change only when real costs beat the model by 25%+
+RETRY_DAYS = 5  # a market fill with no quote is retried this long, then kept as unpriced
+QUOTE_LOOKBACK_H = 18  # newest quote within this many hours before submission
 
 
 def _f(x) -> float | None:
@@ -66,10 +69,19 @@ def _quote_mid_fn(broker):
     def mid(symbol: str, at: str | None) -> float | None:
         if not at:
             return None
+        end = pd.Timestamp(at)
+        # Alpaca's default start is the beginning of *today*, so an older order would find
+        # nothing: look back from the submission time instead (covers pre-market gaps).
         data = broker.get(
             ALPACA_DATA_BASE_URL,
             f"/v2/stocks/{symbol}/quotes",
-            {"end": at, "limit": 1, "sort": "desc", "feed": data_feed()},
+            {
+                "start": (end - pd.Timedelta(hours=QUOTE_LOOKBACK_H)).isoformat(),
+                "end": end.isoformat(),
+                "limit": 1,
+                "sort": "desc",
+                "feed": data_feed(),
+            },
         )
         qs = (data or {}).get("quotes") or []
         if not qs:
@@ -80,6 +92,13 @@ def _quote_mid_fn(broker):
         return (bid + ask) / 2
 
     return mid
+
+
+def _old(o: dict[str, Any], now: datetime) -> bool:
+    try:
+        return now - pd.Timestamp(o["filled_at"]).to_pydatetime() > timedelta(days=RETRY_DAYS)
+    except (TypeError, ValueError):
+        return True
 
 
 def record(
@@ -103,6 +122,8 @@ def record(
             ref, kind = reference(o, quote_mid)
         except Exception:  # noqa: BLE001 - a missing quote must not stop the others
             ref, kind = None, "quote_mid"
+        if ref is None and kind == "quote_mid" and not _old(o, now):
+            continue  # no quote yet (rate limit, outage): try again on the next run
         coid = o.get("client_order_id") or ""
         role = "entry" if "-entry-" in f"-{coid}-" else "exit"
         bps = slippage_bps(o.get("side", ""), fill, ref) if ref else None

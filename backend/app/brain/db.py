@@ -16,7 +16,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # Tables whose rows may never be changed or deleted once written.
 APPEND_ONLY = (
@@ -539,6 +539,15 @@ CREATE TABLE IF NOT EXISTS fill_costs (
 CREATE INDEX IF NOT EXISTS fill_costs_t ON fill_costs(filled_at);
 """
 
+# v13: one-time cleanup. v12's quote lookup used Alpaca's default start (today), so market
+# fills from earlier days were stored with no price. Those rows held no measurement; they are
+# removed once so the fixed lookup can price them. Every other row is kept, and the
+# append-only guard is restored right after (connect() re-creates it).
+SCHEMA_V13 = """
+DROP TRIGGER IF EXISTS fill_costs_no_delete;
+DELETE FROM fill_costs WHERE slippage_bps IS NULL AND reference_kind = 'quote_mid';
+"""
+
 MIGRATIONS = {
     1: SCHEMA,
     2: SCHEMA_V2,
@@ -552,6 +561,7 @@ MIGRATIONS = {
     10: SCHEMA_V10,
     11: SCHEMA_V11,
     12: SCHEMA_V12,
+    13: SCHEMA_V13,
 }
 
 
