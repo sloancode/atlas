@@ -57,7 +57,7 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 - Text from news, filings and web pages is stored as data only. It is never run or followed as
   instructions.
 
-## Database tables (schema v10)
+## Database tables (schema v12)
 
 | Table | Holds |
 |---|---|
@@ -70,6 +70,8 @@ Code lives here, in `backend/app/brain/` (public repo, code only). Data never go
 | `records_fts` | keyword search index (BM25) |
 | `predictions`, `prediction_outcomes` | measurable forecasts with a fixed horizon, and their scores |
 | `forecasts`, `forecast_outcomes` | truth engine: one row per idea and horizon (1/5/20/60 days), and its score |
+| `forecast_excursions` | per scored forecast: MFE/MAE and its move vs SPY and its sector ETF |
+| `fill_costs` | per paper-account fill: reference price (quote mid, stop or limit) and slippage in bps |
 | `llm_calls` | every research-side Claude attempt: agent, task, model, prompt version, tokens, cost, status |
 | `adversarial_reviews` | each challenge of a proposed trade, the rebuttal, and the verdict before and after |
 | `strategy_stages` | strategy promotion history: one row per stage per assessment, plus owner approvals |
@@ -101,6 +103,8 @@ Run from `backend/` (on the server: `cd ~/atlas/backend`):
 .venv/bin/python -m app.brain readiness  # the gates before real paper orders are proposed
 .venv/bin/python -m app.brain truth    # score due forecasts, write the Intelligence dashboard
 .venv/bin/python -m app.brain claude   # research Claude spend and calls (--check: one tiny paid call)
+.venv/bin/python -m app.brain costs        # real paper-fill slippage vs the 10 bps the backtests assume
+.venv/bin/python -m app.brain attribution  # market vs sector vs real edge, strategies and predictions
 .venv/bin/python -m app.brain promote  # walk every strategy through the promotion stages (after backtest)
 .venv/bin/python -m app.brain promote momentum --approve --by NAME  # owner approval, stage 6
 .venv/bin/python -m app.brain memory index  # embed new memory records (local model)
@@ -323,8 +327,41 @@ against real prices. Forecasts and scores are append-only; a forecast is never e
   move, trade win rate and average trade, by source, horizon, strategy, sector, regime,
   confidence band, ticker (5+ scored) and actionable-only. Any group under 30 scored forecasts
   is labelled too small. Nothing is shown until a horizon has passed.
+- **Excursions and benchmarks** (schema v11, `forecast_excursions`, filled once per scored
+  forecast, older ones included on the first run): MFE and MAE (best and worst point reached,
+  ended early by the stop), SPY's and the sector ETF's move over the same days, and the
+  forecast's direction-signed move minus the same bet on each (stock-specific skill).
+- **Trade quality** (20-day horizon only, so a forecast never counts twice): expectancy,
+  profit factor, per-trade Sharpe, max drawdown of the summed trades, average MFE/MAE and vs
+  SPY/sector, by source, strategy and regime. **Winners and losers** per horizon: winners'
+  average MAE (risk survived) and losers' average MFE and how many were up 2%+ before losing.
 - **Limits.** The older `predictions` table (2 per research idea) keeps running alongside it.
   Scan forecasts have no confidence or stop; live-bot forecasts have no expected move or stop.
+
+## Attribution (`brain attribution`, also in the daily run)
+
+`app/brain/attribution.py`, note `06-Performance/Attribution.md`. Reports only.
+- **Strategies:** each backtest's test-period daily returns regressed on SPY's (OLS, Newey-West
+  HAC standard error, 5 lags): beta, the market's share of the return, leftover alpha per year
+  and its t-stat. Edge counts as "likely" only at t >= 2. Stored with the test backtest and shown
+  on each strategy note.
+- **Predictions** (20-day horizon, from the truth engine's excursions): each move split into
+  market (same bet on SPY), sector (sector ETF minus SPY) and stock-specific (stock minus its
+  ETF), averaged per source and strategy; wins and losses counted by their biggest part. The live
+  paper bot's latest 20 scored entries are listed one by one.
+
+## Execution costs (`brain costs`, also in the daily run)
+
+`app/brain/costs.py`, note `06-Performance/Execution costs.md`. Each filled stock order of the
+paper account (last 7 days in the daily run, `--days` for more) is stored once with what it is
+compared with: the IEX quote midpoint when a market order was submitted, the stop price for
+stop exits (gaps included), or the limit price. Slippage is in bps, positive = cost. The report
+gives median, mean, 90th percentile and dollars by reference and role, the last 30 days next to
+all time (a rising median means costs are drifting), and a verdict against the 10 bps a side the
+backtests assume. With 30+ market fills and a median 25%+ above the model it recommends a new
+`slippage_bps` for the owner to approve; it never changes a setting. Paper fills are simulated
+by Alpaca and can be kinder than a real market, so treat them as a floor. Crypto fills are
+skipped. Fills with no quote are kept, marked unpriced, never filled in.
 
 ## Research-side Claude layer (phase 2-H core)
 

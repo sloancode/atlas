@@ -566,6 +566,14 @@ def strategy_note(
                 f" {mc['return_pct']['p95']}% (good case); max drawdown typically"
                 f" {mc['max_drawdown_pct']['p50']}%, bad case {mc['max_drawdown_pct']['p95']}%."
             )
+    att = (splits.get("test") or {}).get("attribution") or {}
+    if att and "error" not in att:
+        body += [
+            "",
+            f"- **Market vs edge:** beta {att['beta']} to SPY (R² {att['r2']}); leftover edge"
+            f" {att['alpha_annual_pct']}%/yr, t-stat {_fmt(att['alpha_t'])}"
+            f" (edge {att['edge']}).",
+        ]
     if reg_lines:
         body += [
             "",
