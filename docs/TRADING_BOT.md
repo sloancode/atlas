@@ -31,7 +31,7 @@ Added after the 2026-12-23 loss review (Dec 11-23: -$1.7k):
   correlation of the last 25 daily returns after taking out SPY's move.
 - **Crypto breakout buys off** (5 of 28 rose).
 
-These come from one losing stretch and have not been backtested yet.
+These come from one losing stretch and were flat for news buys in a 60-day backtest (Oct 24 to Dec 23 2026: +$526 vs +$321); most of the gain (+1.6% vs -7.2%) came from switching crypto breakouts off.
 
 ## How it runs: automatic runner every 5 minutes
 
