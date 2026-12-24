@@ -15,12 +15,23 @@ decides which trades pass, how big they are, and where the stops and targets go.
 ### Current rules (owner's switch, 2026-12-01)
 
 The automatic runner trades with `config.LIVE`: it **only opens buys on good news** (no shorts,
-momentum, dip-buy, fade or crypto entries), **never trades 2x/3x leveraged funds**, and puts stops
+momentum, dip-buy, fade or crypto breakout entries; crypto buys on good news stay on), **never trades 2x/3x leveraged funds**, and puts stops
 **1x the daily ATR** away (at most 8%), still risking 1% per trade. Positions opened under the old
 rules are still managed and closed normally. In the 12-month backtest (Dec 2025 to Nov 2026) these
 rules made +19.8% (worst drop 7.2%) against -37.7% for the old rules and +8.3% for SPY, but they were
 flat in the last 4 months, so they still have to prove themselves on paper. To compare, run
 **Actions -> Backtest (long)** with what-ifs `baseline,old_rules`.
+
+Added after the 2026-12-23 loss review (Dec 11-23: -$1.7k):
+
+- **Slower size increases.** A strategy is judged without its best 2 trades, and its size grows by
+  at most 0.05x per finished trade, so 1/4 to full size takes at least 15 trades. Cuts are immediate.
+- **3-day wait** before buying a stock again after its last fill.
+- **One stock per theme.** A buy is skipped when the stock moves with one already held: 0.6+
+  correlation of the last 25 daily returns after taking out SPY's move.
+- **Crypto breakout buys off** (5 of 28 rose).
+
+These come from one losing stretch and have not been backtested yet.
 
 ## How it runs: automatic runner every 5 minutes
 
@@ -37,8 +48,7 @@ late). Each run:
 2. reads the last hour of Alpaca news and scores it with keyword lists (`news.py`: "beats
    estimates", "raises guidance", "upgrade" count as good; "misses", "downgrade", "lawsuit",
    "offering" as bad), from −2 to +2 per symbol;
-3. always: hourly crypto bars for the 12 coins (with `config.LIVE`, which opens no crypto
-   trades, only for coins it holds and the prediction-market coins);
+3. always: hourly crypto bars for the 12 coins and any other liquid ones;
 4. when the stock market is open: scans the most active stocks, the biggest movers and stocks
    in the news (up to 40), with their snapshots, 45 days of daily bars and, where a short could
    trigger, Alpaca's borrow info;
@@ -200,6 +210,8 @@ each entry with the fills that closed it, and scores each kind over its last 20 
 - fewer than 5 finished trades: half size while it learns (full size before 2026-11-30);
 - otherwise size = 1 + (average return % ÷ 2), kept between 0.25× and 1×. A kind averaging
   −1% per trade trades at half size; −1.5% or worse at a quarter; break-even or better at full.
+- the automatic runner (`config.LIVE`) leaves out the best 2 trades and grows size slowly (see
+  Current rules above);
 - kinds with a better record are ranked first when slots are scarce.
 
 Losing kinds never drop to zero, so they keep being tested and can earn their size back.

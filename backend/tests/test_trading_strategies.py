@@ -227,3 +227,47 @@ def test_soft_brakes_shrink_new_trades_after_a_bad_day_instead_of_stopping():
         base_state(snapshots=snaps, daily=bars, last_equity=105_000.0), soft_cfg
     ).actions[-1]
     assert braked.symbol == "AAA" and 0 < braked.qty < normal.qty
+
+
+def test_size_grows_back_slowly_after_a_losing_streak():
+    # Dec 17 2026: news buys went from 1/4 to full size within a day, then lost about $1,000.
+    from app.services.trading.config import LIVE
+
+    losing = [-2] * 10
+    a = strategies.allocate(trades("nl", losing), LIVE, NOW)["nl"]
+    assert a.mult == LIVE.alloc_min_mult
+    # Ten good trades push the last-20 average well above zero: size steps up, not straight to 1x.
+    wins = losing + [4] * 10
+    after = strategies.allocate(trades("nl", wins), LIVE, NOW)["nl"]
+    assert LIVE.alloc_min_mult < after.mult <= LIVE.alloc_min_mult + 10 * LIVE.alloc_step_up
+    assert "stepping up" in after.note
+    assert strategies.allocate(trades("nl", wins), DEFAULT, NOW)["nl"].mult == 1.0
+    # A strategy that keeps winning does get back to full size.
+    longer = strategies.allocate(trades("nl", wins + [4] * 20), LIVE, NOW)["nl"]
+    assert longer.mult == 1.0
+
+
+def test_size_still_drops_at_once_when_a_strategy_starts_losing():
+    from app.services.trading.config import LIVE
+
+    good = strategies.allocate(trades("nl", [2] * 30), LIVE, NOW)["nl"]
+    bad = strategies.allocate(trades("nl", [2] * 30 + [-6] * 10), LIVE, NOW)["nl"]
+    assert good.mult == 1.0 and bad.mult == LIVE.alloc_min_mult
+
+
+def test_two_lucky_wins_do_not_hide_a_losing_record():
+    from app.services.trading.config import LIVE
+
+    lucky = [-1] * 18 + [18, 16]  # average +0.8%, but -1% without the two big winners
+    assert strategies.allocate(trades("nl", lucky), DEFAULT, NOW)["nl"].mult == 1.0
+    a = strategies.allocate(trades("nl", lucky), LIVE, NOW)["nl"]
+    assert a.mult == LIVE.alloc_min_mult and a.status == "reduced"
+    assert a.avg_ret_pct == 0.8  # the reported record stays the real one
+    assert "without its best 2" in a.note
+
+
+def test_live_rules_do_not_open_crypto_breakouts():
+    from app.services.trading.config import LIVE
+
+    # Owner, 2026-12-23: 5 of 28 breakout buys rose. Good-news crypto buys stay on.
+    assert LIVE.entry_kinds == frozenset({"nl", "cn"})

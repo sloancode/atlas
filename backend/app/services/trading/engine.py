@@ -30,7 +30,7 @@ from app.services.trading import analyst, edgar, prediction, regime, rss, vault
 from app.services.trading.cli import parse_daily, state_from_responses
 from app.services.trading.config import DEFAULT, LIVE, BotConfig
 from app.services.trading.news import score_articles
-from app.services.trading.planner import ET, Action, PlannerError, make_plan
+from app.services.trading.planner import ET, MARKET, Action, PlannerError, make_plan
 
 ALLOWED_HOSTS = (ALPACA_PAPER_BASE_URL, ALPACA_DATA_BASE_URL)
 MAX_CANDIDATES = 100  # stocks scanned per run (one snapshot call, one daily-bars page)
@@ -530,7 +530,8 @@ def gather(b: PaperBroker, now: datetime, cfg: BotConfig) -> dict:
         "bars": b.paged(
             "/v2/stocks/bars",
             {
-                "symbols": ",".join(cands),
+                # SPY too: the planner's theme limit takes the market's move out of each stock's
+                "symbols": ",".join(dict.fromkeys([*cands, MARKET])),
                 "timeframe": "1Day",
                 "feed": feed,
                 "adjustment": "all",

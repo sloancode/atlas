@@ -12,6 +12,8 @@ broker's order history is the only record needed. Each run:
                   alloc_pause_profit_factor -> no new trades for alloc_pause_days after its
                   last finished trade
        probation  after a pause: alloc_min_mult (quarter size) until its record recovers
+     LIVE judges a strategy without its best 2 trades (alloc_ignore_best) and lets the
+     multiplier grow by at most alloc_step_up per finished trade; cuts are immediate.
   3. stock strategies share the gross-exposure limit (max_gross_pct) by weight:
        weight = mult x (1 + max(avg_return_pct, 0)), a strategy's cap is
        max_gross_pct x clamp(1.5 x its share of the total weight, alloc_min_cap_share,
@@ -62,6 +64,34 @@ def _profit_factor(rets: list[float]) -> float | None:
     return gains / losses
 
 
+def _judge(rets: list[float], cfg: BotConfig) -> tuple[float, bool]:
+    """(size multiplier, losing?) a strategy has earned with these returns (its last trades)."""
+    if len(rets) < cfg.alloc_min_trades:
+        return cfg.alloc_learning_mult, False
+    judged = sorted(rets)[: len(rets) - cfg.alloc_ignore_best] or rets
+    avg = sum(judged) / len(judged)
+    pf = _profit_factor(judged)
+    losing = (
+        len(rets) >= cfg.alloc_pause_trades
+        and avg < 0
+        and pf is not None
+        and pf < cfg.alloc_pause_profit_factor
+    )
+    if losing:
+        return cfg.alloc_min_mult, True
+    return max(cfg.alloc_min_mult, min(1.0, 1 + avg / 2)), False
+
+
+def _stepped(rets: list[float], cfg: BotConfig) -> float:
+    """Multiplier after replaying every finished trade: cuts count at once, growth is at most
+    alloc_step_up per trade. Rebuilt from the order history each run, so nothing is stored."""
+    mult = cfg.alloc_learning_mult
+    for i in range(cfg.alloc_min_trades, len(rets) + 1):
+        target, _ = _judge(rets[max(0, i - cfg.alloc_window) : i], cfg)
+        mult = min(target, mult + cfg.alloc_step_up)
+    return mult
+
+
 def allocate(trades: list[Trade], cfg: BotConfig, now: datetime) -> dict[str, Allocation]:
     out: dict[str, Allocation] = {}
     for kind, label in KINDS.items():
@@ -77,28 +107,27 @@ def allocate(trades: list[Trade], cfg: BotConfig, now: datetime) -> dict[str, Al
             status, mult = "learning", cfg.alloc_learning_mult
             note = f"{n}/{cfg.alloc_min_trades} trades so far: half size until it proves itself"
         else:
-            status, mult = "active", max(cfg.alloc_min_mult, min(1.0, 1 + avg / 2))
-            losing = (
-                n >= cfg.alloc_pause_trades
-                and avg < 0
-                and pf is not None
-                and pf < cfg.alloc_pause_profit_factor
-            )
+            status = "active"
+            mult, losing = _judge(rets, cfg)
+            record = f"{avg:+.2f}% avg, profit factor {pf:.2f}" if pf is not None else ""
+            if cfg.alloc_ignore_best:
+                record += f"; judged without its best {cfg.alloc_ignore_best}"
+            if not losing and cfg.alloc_step_up > 0:
+                earned, mult = mult, _stepped([t.ret_pct for t in mine], cfg)
+                if mult < earned:
+                    note = f"stepping up slowly: {mult:.2f}x now, record allows {earned:.2f}x"
             if losing:
                 last = _dt(recent[-1].closed_at)
                 until = last + timedelta(days=cfg.alloc_pause_days) if last else None
                 if until and now < until and cfg.alloc_pause_mult > 0:
                     status, mult = "reduced", cfg.alloc_pause_mult
                     note = (
-                        f"losing ({avg:+.2f}% avg, profit factor {pf:.2f}): "
+                        f"losing ({record}): "
                         f"{cfg.alloc_pause_mult:g}x size until {until.date().isoformat()}"
                     )
                 elif until and now < until:
                     status, mult = "paused", 0.0
-                    note = (
-                        f"losing ({avg:+.2f}% avg, profit factor {pf:.2f}): no new trades "
-                        f"until {until.date().isoformat()}"
-                    )
+                    note = f"losing ({record}): no new trades until {until.date().isoformat()}"
                 else:
                     status, mult = "probation", cfg.alloc_min_mult
                     note = "pause over, trading at minimum size until its record recovers"

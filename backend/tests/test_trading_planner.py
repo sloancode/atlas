@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -177,6 +178,87 @@ def test_one_entry_per_day_blocks_rebuy_after_stop_out():
     plan = make_plan(st, BotConfig(one_entry_per_day=True))
     assert acts(plan, "buy") == [] and "already entered today" in reason(plan, "AAA")
     assert LIVE.one_entry_per_day
+
+
+def test_wait_before_rebuying_counts_from_the_last_exit():
+    # USAR, Dec 22-23 2026: bought one day, sold at its target the next, bought back an hour
+    # later. The one-entry-a-day rule only sees entries made today.
+    def done(sold_ago):
+        return [
+            ClosedOrder("AAA", "buy", NOW - sold_ago - timedelta(days=1), "atlasn-entry-nl-AAA-x"),
+            ClosedOrder("AAA", "sell", NOW - sold_ago, "target-leg-uuid"),
+        ]
+
+    st = state({"AAA": up_snap()}, closed_orders=done(timedelta(hours=1)))
+    assert acts(make_plan(st, BotConfig(one_entry_per_day=True)), "buy")
+    cfg = BotConfig(reentry_wait_days=3)
+    plan = make_plan(st, cfg)
+    assert acts(plan, "buy") == [] and "wait 3 days" in reason(plan, "AAA")
+    later = state({"AAA": up_snap()}, closed_orders=done(timedelta(days=3, minutes=1)))
+    assert acts(make_plan(later, cfg), "buy")
+    assert LIVE.reentry_wait_days == 3
+
+
+def _bars(rets) -> pd.DataFrame:
+    close = 100 * (1 + pd.Series(rets)).cumprod()
+    return pd.DataFrame(
+        {"open": close, "high": close + 1, "low": close - 1, "close": close, "volume": 1_000_000}
+    )
+
+
+def _theme_bars() -> dict[str, pd.DataFrame]:
+    rng = np.random.default_rng(1)
+    market, theme, own = (rng.normal(0, s, (3, 30)) for s in (0.02, 0.02, 0.004))
+    return {
+        "SPY": _bars(market[0]),
+        "MP": _bars(market[0] + theme[0] + own[0]),
+        "USAR": _bars(market[0] + theme[0] + own[1]),
+        "BANK": _bars(market[0] + own[2]),  # moves with the market, not with the theme
+    }
+
+
+def _breakout(df: pd.DataFrame) -> Snapshot:
+    top = float(df["high"].max())
+    return up_snap(last=top * 1.03, prev_close=top, open=top * 1.01, vwap=top * 1.02)
+
+
+THEME = BotConfig(max_per_theme=1)
+
+
+def test_theme_limit_blocks_a_stock_that_moves_with_one_already_held():
+    bars = _theme_bars()
+    st = state(
+        {s: _breakout(bars[s]) for s in ("USAR", "BANK")},
+        positions=[Position("MP", 10, 100.0, 101.0)],
+        daily=bars,
+    )
+    assert {a.symbol for a in acts(make_plan(st, CFG), "buy")} == {"USAR", "BANK"}
+    plan = make_plan(st, THEME)
+    assert [a.symbol for a in acts(plan, "buy")] == ["BANK"]
+    assert "moves with MP" in reason(plan, "USAR")
+    assert LIVE.max_per_theme == 1
+
+
+def test_theme_limit_counts_buys_made_in_the_same_run():
+    bars = _theme_bars()
+    st = state({s: _breakout(bars[s]) for s in ("MP", "USAR")}, daily=bars)
+    assert len(acts(make_plan(st, THEME), "buy")) == 1
+
+
+def test_theme_limit_ignores_positions_being_closed_and_missing_market_bars():
+    bars = _theme_bars()
+    st = state(
+        {"USAR": _breakout(bars["USAR"])},
+        positions=[Position("MP", 10, 100.0, 101.0)],
+        daily=bars,
+        news={"MP": NewsScore(-2, "fraud")},
+    )
+    assert [a.symbol for a in acts(make_plan(st, THEME), "buy")] == ["USAR"]
+    st.news = {}
+    st.daily = {k: v for k, v in bars.items() if k != "SPY"}
+    plan = make_plan(st, THEME)  # can't tell a theme from the whole market: allow, but say so
+    assert [a.symbol for a in acts(plan, "buy")] == ["USAR"]
+    assert "theme limit not checked" in reason(plan, "*")
 
 
 def test_news_flip_closes_position_and_cancels_its_bracket_legs():

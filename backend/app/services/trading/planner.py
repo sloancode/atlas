@@ -19,6 +19,7 @@ Strategy (news + price patterns, long and short; docs/TRADING_BOT.md):
               <=20 new trades/day, no entries before 9:45 / after 15:30 ET, no new trades
               after a 3% daily loss or at a 15% drawdown from peak, PDT equity floor,
               shorts only if Alpaca marks the stock shortable and easy to borrow.
+              LIVE also waits 3 days before re-buying a stock and holds one stock per theme.
 
 The planner keeps no state: the broker is the source of truth. It never trades a non-paper account.
 """
@@ -38,6 +39,7 @@ from app.services.trading.learning import KINDS
 from app.services.trading.learning import kind_of as _kind_of
 
 ET = ZoneInfo("America/New_York")
+MARKET = "SPY"  # the market's own move, taken out when comparing two stocks (theme_corr)
 STOP_TYPES = ("stop", "stop_limit", "trailing_stop")
 
 
@@ -374,6 +376,25 @@ def story_of(n: NewsScore | None) -> str:
     return (n.why or "").strip().lower() if n else ""
 
 
+def theme_corr(
+    a: pd.DataFrame, b: pd.DataFrame, market: pd.DataFrame, days: int, min_days: int = 15
+) -> float | None:
+    """Correlation of two stocks' daily returns once the market's own move is taken out of both,
+    so stocks that only share the market's ups and downs score near 0 and stocks from the same
+    theme (rare earths, chips) score high. None when there isn't enough shared history."""
+    closes = pd.concat([a["close"], b["close"], market["close"]], axis=1, join="inner")
+    rets = closes.pct_change().dropna().tail(days).to_numpy()
+    if len(rets) < min_days:
+        return None
+    dev = rets - rets.mean(axis=0)
+    x, y, m = dev[:, 0], dev[:, 1], dev[:, 2]
+    var = float(m @ m)
+    if var > 0:
+        x, y = x - m * (x @ m) / var, y - m * (y @ m) / var
+    size = math.sqrt(float(x @ x) * float(y @ y))
+    return float(x @ y) / size if size > 0 else None
+
+
 def _drawdown_latched(equity: list[float], pause_pct: float) -> bool:
     """True once equity fell pause_pct below its running peak, until a new peak is made."""
     peak, latched = 0.0, False
@@ -586,6 +607,13 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         and c.filled_at
         and c.filled_at.astimezone(ET).date() == today
     }
+    waiting = {
+        c.symbol
+        for c in st.closed_orders
+        if cfg.reentry_wait_days > 0
+        and c.filled_at
+        and st.now - c.filled_at < timedelta(days=cfg.reentry_wait_days)
+    }
     t = now_et.time()
     risk_block = None
     if day_pnl <= -cfg.daily_loss_cap_pct:
@@ -650,6 +678,12 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         if sym in entered_today:
             plan.skipped.append({"symbol": sym, "reason": "already entered today (one a day)"})
             continue
+        if sym in waiting:
+            days = cfg.reentry_wait_days
+            plan.skipped.append(
+                {"symbol": sym, "reason": f"traded recently: wait {days} days before re-buying"}
+            )
+            continue
         if cfg.skip_leveraged_etfs and sym in LEVERAGED_ETFS:
             plan.skipped.append({"symbol": sym, "reason": "leveraged fund (not traded)"})
             continue
@@ -680,6 +714,26 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         k = entry_kind.get(s, (None, "?"))[1]
         kind_gross[k] = kind_gross.get(k, 0.0) + abs(p.qty) * p.current_price
 
+    # Stocks that already use up their theme's room: held, being bought, or bought below
+    in_book = [
+        s for s, p in held.items() if s not in exiting and p.asset_class != "crypto"
+    ] + sorted(pending_entries - set(held))
+    market = st.daily.get(MARKET)
+    if cfg.max_per_theme > 0 and market is None and signals:
+        plan.skipped.append({"symbol": "*", "reason": f"no {MARKET} bars: theme limit not checked"})
+
+    def theme_mates(sym: str) -> list[str]:
+        """Stocks in the book that move with `sym` beyond what the market explains."""
+        if cfg.max_per_theme <= 0 or market is None:
+            return []
+        out = []
+        for s in in_book:
+            if s in st.daily:
+                c = theme_corr(st.daily[sym], st.daily[s], market, cfg.theme_days)
+                if c is not None and c >= cfg.theme_corr:
+                    out.append(s)
+        return out
+
     # 4) Entries
     bp = st.buying_power
     stories: dict[str, int] = {}  # one headline/filing -> new positions opened this run
@@ -692,6 +746,9 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             reason = f"max {cfg.max_new_trades_per_day} new trades today"
         if not reason and story and stories.get(story, 0) >= cfg.max_entries_per_story:
             reason = f"max {cfg.max_entries_per_story} new trades per story this run"
+        mates = theme_mates(sig.symbol) if not reason else []
+        if mates and len(mates) >= cfg.max_per_theme:
+            reason = f"it moves with {', '.join(mates)} (max {cfg.max_per_theme} per theme)"
         qty = 0
         kind = code(sig)
         if not reason and cfg.entry_kinds is not None and kind not in cfg.entry_kinds:
@@ -748,6 +805,7 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         gross += value
         kind_gross[kind] = kind_gross.get(kind, 0.0) + value
         bp -= value
+        in_book.append(sig.symbol)
         open_slots -= 1
         entries_today += 1
         if story:
