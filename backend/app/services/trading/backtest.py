@@ -668,6 +668,15 @@ OLD_RULES = tuple(
 )
 MOMENTUM = frozenset({"ml", "ms"})
 ONE_A_DAY = (("one_entry_per_day", True),)
+NO_ADAPT = (("adapt", False),)
+PR61_OFF = (
+    ("alloc_ignore_best", 0),
+    ("alloc_step_up", 0.0),
+    ("reentry_wait_days", 0),
+    ("max_per_theme", 0),
+)
+# Before 2026-12-07 a losing strategy and the loss brakes stopped new trades (now 1/4 size).
+PAUSE_STOPS = (("alloc_pause_mult", 0.0), ("soft_risk_brakes", False))
 TREND_DAYS = 20
 
 
@@ -729,6 +738,15 @@ VARIANTS = {
         # 2026-12-01: SLGL was bought, stopped out and re-bought 3 times in one day
         # 2026-12-23: self-adjusting (adapt.py) is part of the live rules; this is without it
         Variant("no_adapt", "Without self-adjusting", cfg_changes=(("adapt", False),)),
+        # 2026-12-24: why did the 12-month result fall from +20% (Dec 1-3) to -1%? Everything
+        # below runs without self-adjusting, so each one differs from "no_adapt" only as named.
+        Variant("dec3_rules", "Rules as of Dec 3", cfg_changes=NO_ADAPT + PAUSE_STOPS + PR61_OFF),
+        Variant("no_pr61", "Without the Dec 23 fixes", cfg_changes=NO_ADAPT + PR61_OFF),
+        Variant("best_counts", "Best 2 trades count", cfg_changes=NO_ADAPT + PR61_OFF[0:1]),
+        Variant("fast_growth", "Size may grow fast", cfg_changes=NO_ADAPT + PR61_OFF[1:2]),
+        Variant("no_wait", "No 3-day re-buy wait", cfg_changes=NO_ADAPT + PR61_OFF[2:3]),
+        Variant("no_theme", "No one-per-theme limit", cfg_changes=NO_ADAPT + PR61_OFF[3:4]),
+        Variant("pause_stops", "A losing strategy stops", cfg_changes=NO_ADAPT + PAUSE_STOPS),
         Variant("one_a_day", "No re-buy of a stock already bought today", cfg_changes=ONE_A_DAY),
         # 2026-12-03: switched-off strategies kept a budget share, so live buys shrank to 1 share
         Variant(
