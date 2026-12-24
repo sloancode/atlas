@@ -196,8 +196,11 @@ LIVE = replace(
     # 2026-12-23 loss review (owner chose all three):
     reentry_wait_days=3,  # USAR: sold at its target, bought back an hour later, stopped out
     max_per_theme=1,  # MP and USAR (rare earths) hit their stops two minutes apart
-    alloc_ignore_best=2,  # two big wins took news buys from 1/4 to full size in a day ...
-    alloc_step_up=0.05,  # ... now 1/4 to full size takes at least 15 finished trades
+    # Two big wins took news buys from 1/4 to full size in a day; now that takes at least 15
+    # finished trades. Judging without the best 2 trades (alloc_ignore_best=2) was undone on
+    # 2026-12-24: news buys earn their money on a few big winners, so it held them at 1/4 size
+    # (12-month replay: +2.0% with it, +14.9% without; the same, about -3%, since August).
+    alloc_step_up=0.05,
     close_switched_off=True,  # 2026-12-03: $42k of old-rule shorts were still open
     stop_atr_mult=1.0,  # stops 1x daily ATR away ...
     max_stop_pct=8.0,  # ... at most 8%; risk per trade stays 1%, so positions are smaller

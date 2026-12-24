@@ -24,8 +24,9 @@ flat in the last 4 months, so they still have to prove themselves on paper. To c
 
 Added after the 2026-12-23 loss review (Dec 11-23: -$1.7k):
 
-- **Slower size increases.** A strategy is judged without its best 2 trades, and its size grows by
-  at most 0.05x per finished trade, so 1/4 to full size takes at least 15 trades. Cuts are immediate.
+- **Slower size increases.** A strategy's size grows by at most 0.05x per finished trade, so 1/4 to
+  full size takes at least 15 trades. Cuts are immediate. (For one day it was also judged without
+  its best 2 trades; a 12-month replay showed that kept news buys at 1/4 size, so it was undone.)
 - **3-day wait** before buying a stock again after its last fill.
 - **One stock per theme.** A buy is skipped when the stock moves with one already held: 0.6+
   correlation of the last 25 daily returns after taking out SPY's move.
@@ -210,7 +211,7 @@ each entry with the fills that closed it, and scores each kind over its last 20 
 - fewer than 5 finished trades: half size while it learns (full size before 2026-11-30);
 - otherwise size = 1 + (average return % ÷ 2), kept between 0.25× and 1×. A kind averaging
   −1% per trade trades at half size; −1.5% or worse at a quarter; break-even or better at full.
-- the automatic runner (`config.LIVE`) leaves out the best 2 trades and grows size slowly (see
+- the automatic runner (`config.LIVE`) grows size slowly (see
   Current rules above);
 - kinds with a better record are ranked first when slots are scarce.
 

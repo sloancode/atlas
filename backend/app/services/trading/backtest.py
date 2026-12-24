@@ -742,14 +742,12 @@ VARIANTS = {
         # below runs without self-adjusting, so each one differs from "no_adapt" only as named.
         Variant("dec3_rules", "Rules as of Dec 3", cfg_changes=NO_ADAPT + PAUSE_STOPS + PR61_OFF),
         Variant("no_pr61", "Without the Dec 23 fixes", cfg_changes=NO_ADAPT + PR61_OFF),
-        Variant("best_counts", "Best 2 trades count", cfg_changes=NO_ADAPT + PR61_OFF[0:1]),
         Variant("fast_growth", "Size may grow fast", cfg_changes=NO_ADAPT + PR61_OFF[1:2]),
         Variant("no_wait", "No 3-day re-buy wait", cfg_changes=NO_ADAPT + PR61_OFF[2:3]),
         Variant("no_theme", "No one-per-theme limit", cfg_changes=NO_ADAPT + PR61_OFF[3:4]),
         Variant("pause_stops", "A losing strategy stops", cfg_changes=NO_ADAPT + PAUSE_STOPS),
-        # The two candidates to put right, tested as they would run live (self-adjusting on)
-        Variant("live_best_counts", "Live, best 2 trades count", cfg_changes=PR61_OFF[0:1]),
-        Variant("live_ignore_one", "Live, best 1 ignored", cfg_changes=(("alloc_ignore_best", 1),)),
+        # The Dec 23 rule that judged a strategy without its best 2 trades (undone Dec 24)
+        Variant("ignore_two", "Best 2 trades ignored", cfg_changes=(("alloc_ignore_best", 2),)),
         Variant("one_a_day", "No re-buy of a stock already bought today", cfg_changes=ONE_A_DAY),
         # 2026-12-03: switched-off strategies kept a budget share, so live buys shrank to 1 share
         Variant(

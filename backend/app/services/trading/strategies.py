@@ -12,8 +12,8 @@ broker's order history is the only record needed. Each run:
                   alloc_pause_profit_factor -> no new trades for alloc_pause_days after its
                   last finished trade
        probation  after a pause: alloc_min_mult (quarter size) until its record recovers
-     LIVE judges a strategy without its best 2 trades (alloc_ignore_best) and lets the
-     multiplier grow by at most alloc_step_up per finished trade; cuts are immediate.
+     LIVE lets the multiplier grow by at most alloc_step_up per finished trade; cuts are
+     immediate. (alloc_ignore_best can judge a strategy without its best N trades; off.)
   3. stock strategies share the gross-exposure limit (max_gross_pct) by weight:
        weight = mult x (1 + max(avg_return_pct, 0)), a strategy's cap is
        max_gross_pct x clamp(1.5 x its share of the total weight, alloc_min_cap_share,
