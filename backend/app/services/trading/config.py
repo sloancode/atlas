@@ -154,6 +154,30 @@ class BotConfig:
     # Only strategies in entry_kinds share the exposure budget (False = old behaviour, where
     # switched-off strategies kept a share they could never use).
     budget_live_only: bool = True
+    # --- Self-adjusting (adapt.py): practice trades, patterns, strategies on/off ---
+    # The bars below come from a simulation of bots with no edge at all, deciding every day for six
+    # months: at 2 / 2.5 / 2 standard errors 1 in 4 wrongly switched a strategy on and they made
+    # ~20 size changes each; at 2.5 / 3 / 2.5 it was 1 in 20 and ~7.
+    adapt: bool = False
+    # Strategies the bot may switch on and off by itself. Crypto breakouts ("cb") stay out:
+    # the owner switched them off on 2026-12-23.
+    adapt_kinds: frozenset[str] = frozenset({"ml", "ms", "ns", "rl", "fs"})
+    adapt_days: int = 90  # practice trades older than this no longer count
+    adapt_cost_pct: float = 0.2  # round-trip cost taken off each practice trade, % of its value
+    # A pattern needs this many trades and days, on both sides of the comparison ...
+    adapt_pattern_trades: int = 12
+    adapt_pattern_days: int = 6
+    # ... and a difference this many standard errors wide (more to trade bigger than smaller).
+    adapt_bad_z: float = 2.5
+    adapt_good_z: float = 3.0
+    adapt_bad_mult: float = 0.5
+    adapt_good_mult: float = 1.5  # the total size multiplier still never exceeds 1.0
+    # Switching a strategy on: practice trades, days, and average profit in standard errors.
+    adapt_on_trades: int = 40
+    adapt_on_days: int = 15
+    adapt_on_z: float = 2.5
+    adapt_on_mult: float = 0.25  # largest size multiplier for a strategy it switched on itself
+    adapt_off_trades: int = 20  # after this many trades since then, a negative average ends it
 
 
 DEFAULT = BotConfig()
@@ -188,4 +212,5 @@ LIVE = replace(
     # size is still 1% risk per trade and the 10%-per-coin cap, so most coins keep their size.
     crypto_stop_atr_mult=3.0,
     crypto_min_stop_pct=4.0,
+    adapt=True,  # 2026-12-23: owner wants it to adjust strategies and spot patterns itself
 )
