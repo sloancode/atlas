@@ -1,8 +1,10 @@
 """Several strategies at once: scoring, pausing, budgets, and the two new signal types."""
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
+import pytest
 
 from app.services.trading import cli, strategies
 from app.services.trading.config import DEFAULT
@@ -255,12 +257,16 @@ def test_size_still_drops_at_once_when_a_strategy_starts_losing():
     assert good.mult == 1.0 and bad.mult == LIVE.alloc_min_mult
 
 
-def test_two_lucky_wins_do_not_hide_a_losing_record():
+def test_two_lucky_wins_raise_the_live_size_only_a_little():
     from app.services.trading.config import LIVE
 
     lucky = [-1] * 18 + [18, 16]  # average +0.8%, but -1% without the two big winners
     assert strategies.allocate(trades("nl", lucky), DEFAULT, NOW)["nl"].mult == 1.0
     a = strategies.allocate(trades("nl", lucky), LIVE, NOW)["nl"]
+    assert a.mult == pytest.approx(LIVE.alloc_min_mult + 2 * LIVE.alloc_step_up)
+    # The stricter rule (live only on 2026-12-23) still works when it is switched on.
+    strict = dataclasses.replace(LIVE, alloc_ignore_best=2)
+    a = strategies.allocate(trades("nl", lucky), strict, NOW)["nl"]
     assert a.mult == LIVE.alloc_min_mult and a.status == "reduced"
     assert a.avg_ret_pct == 0.8  # the reported record stays the real one
     assert "without its best 2" in a.note
