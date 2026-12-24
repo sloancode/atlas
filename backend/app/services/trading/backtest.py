@@ -747,6 +747,9 @@ VARIANTS = {
         Variant("no_wait", "No 3-day re-buy wait", cfg_changes=NO_ADAPT + PR61_OFF[2:3]),
         Variant("no_theme", "No one-per-theme limit", cfg_changes=NO_ADAPT + PR61_OFF[3:4]),
         Variant("pause_stops", "A losing strategy stops", cfg_changes=NO_ADAPT + PAUSE_STOPS),
+        # The two candidates to put right, tested as they would run live (self-adjusting on)
+        Variant("live_best_counts", "Live, best 2 trades count", cfg_changes=PR61_OFF[0:1]),
+        Variant("live_ignore_one", "Live, best 1 ignored", cfg_changes=(("alloc_ignore_best", 1),)),
         Variant("one_a_day", "No re-buy of a stock already bought today", cfg_changes=ONE_A_DAY),
         # 2026-12-03: switched-off strategies kept a budget share, so live buys shrank to 1 share
         Variant(
