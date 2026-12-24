@@ -261,6 +261,10 @@ def summarize(report: dict) -> str:
         parts.append(
             f"{len(failed)} FAILED: " + "; ".join(str(r.get("result", ""))[:80] for r in failed[:3])
         )
+    for c in report.get("adapt_changes") or []:
+        parts.append(f"adjusted itself: {c['what']}")
+    if report.get("adapt_error"):
+        parts.append(f"self-adjusting ERROR {str(report['adapt_error'])[:100]}")
     an = report.get("analyst") or {}
     if an.get("status"):  # shows whether the Claude analyst is on, reviewing, or failing
         n = len(an.get("decisions") or [])

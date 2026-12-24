@@ -8,6 +8,7 @@ so a deleted or broken note can never stop it from trading.
 | Note | Who writes it | What's in it |
 |---|---|---|
 | `Status.md` | bot (rewritten every cycle) | last cycle, equity, today's result, the strategy scorecard |
+| `Self-adjustments.md` | bot (rewritten every cycle) | practice results, patterns it acts on, and every change it made to its own strategies, with the reason |
 | `Journal/<date>.md` | bot (adds lines) | every order placed, every failure, analyst rejections, prediction trades |
 | `Bot rules.md` | **you** | `## Never buy` tickers (no new trades in them) and `## Notes for the analyst` |
 | `My notes/` (or any note of yours) | **you** | anything: ideas, lessons, why you like or distrust a stock. The bot reads them (see "Your notes as the bot's second brain") |

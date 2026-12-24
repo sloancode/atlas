@@ -53,7 +53,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.services.trading import strategies
+from app.services.trading import adapt, strategies
 from app.services.trading.config import DEFAULT, LEVERAGED_ETFS, LIVE, BotConfig
 from app.services.trading.learning import learn, trades_from_orders
 from app.services.trading.news import PRICE_WORDS, score_articles
@@ -727,6 +727,8 @@ VARIANTS = {
             cfg_changes=WIDE_STOPS,
         ),
         # 2026-12-01: SLGL was bought, stopped out and re-bought 3 times in one day
+        # 2026-12-23: self-adjusting (adapt.py) is part of the live rules; this is without it
+        Variant("no_adapt", "Without self-adjusting", cfg_changes=(("adapt", False),)),
         Variant("one_a_day", "No re-buy of a stock already bought today", cfg_changes=ONE_A_DAY),
         # 2026-12-03: switched-off strategies kept a budget share, so live buys shrank to 1 share
         Variant(
@@ -825,6 +827,8 @@ def run_backtest(
     decisions = actions = 0
     skipped_reasons: dict[str, int] = {}
     closed_today: date | None = None
+    ad = adapt.Adapt() if cfg.adapt else None
+    base_cfg = cfg
     while t <= end:
         et = t.astimezone(ET)
         # 1) the bar that just closed fills / triggers resting orders
@@ -845,6 +849,14 @@ def run_backtest(
                 bar = m.crypto_at.get(pair, {}).get(t - HOUR)
                 if bar:
                     sim.on_bar(pair, t - HOUR, *bar, crypto=True)
+        if ad is not None and ad.open:
+            bars = {}
+            for sym in {r["symbol"] for r in ad.open}:
+                bar = m.bar_at.get(sym, {}).get(prev)
+                if bar:
+                    bars[sym] = [dict(zip(("t", "o", "h", "l", "c"), bar[:5], strict=True))]
+            if bars:
+                ad.advance(bars, t, cfg)
         # 2) end of a trading day: record the close (planner's daily loss cap / drawdown)
         if (
             (et.hour, et.minute) >= SESSION_CLOSE
@@ -861,6 +873,9 @@ def run_backtest(
         decide = (stock_open and et.minute % step_minutes == 0) or t.minute == 0
         if decide and t >= start:
             decisions += 1
+            if ad is not None and stock_open and et.minute % 15 == 0:
+                ad.decide(t, base_cfg)
+                cfg = ad.config(base_cfg)
             news = m.news_scores(t)
             snaps, daily = {}, {}
             if stock_open:
@@ -952,8 +967,11 @@ def run_backtest(
                 size_mult=size_mult,
                 allocation=allocation,
                 learning=learning,
+                adapt=ad,
             )
             plan = make_plan(st, cfg)
+            if ad is not None:
+                ad.observe(plan.signals, t, base_cfg)
             plan.actions = _apply_variant(variant, plan.actions, sim, et, cfg.order_prefix, m)
             for a in plan.actions:
                 sim.place(a, t)
@@ -996,6 +1014,8 @@ def run_backtest(
         "crypto_slippage_bps": crypto_slippage_bps,
         "signals_blocked_by": dict(sorted(skipped_reasons.items(), key=lambda kv: -kv[1])[:8]),
     }
+    if ad is not None:
+        card["backtest"]["adapt"] = {**ad.summary(end, base_cfg), "changes": ad.log}
     card["equity_curve"] = [(d.isoformat(), round(e, 2)) for d, e in curve]
     if check_from is None:  # tune on the first two thirds, check on the last third
         check_from = (start + (end - start) * 2 / 3).replace(hour=0, minute=0, second=0)
@@ -1059,6 +1079,16 @@ def report_markdown(card: dict) -> str:
             "- Signals the risk rules blocked: "
             + "; ".join(f"{k} ({v}x)" for k, v in bt["signals_blocked_by"].items())
         )
+    if bt.get("adapt"):
+        extra += ["", "### What the bot changed by itself", ""]
+        extra += [
+            f"- Practice, {k}: {p['practice_trades']} trades on {p['days']} days, "
+            f"average {p['avg_r']:+.2f} R"
+            for k, p in bt["adapt"]["practice"].items()
+        ]
+        extra += [
+            f"- {c['at'][:10]}: {c['what']} ({c['why']})" for c in bt["adapt"]["changes"]
+        ] or ["- No changes"]
     extra += [
         "",
         "Backtests are optimistic (hand-picked universe, every run on time, no partial fills). "

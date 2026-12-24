@@ -5,6 +5,8 @@ it nothing here runs. The bot's own working state stays in its JSON files, so a 
 never break trading. What it does:
 
     writes  Status.md            rewritten every cycle: last cycle, account, strategy scorecard
+            Self-adjustments.md  rewritten every cycle: patterns, practice results and every
+                                 change the bot made to its own strategies (adapt.py)
             Journal/<day>.md     appended: orders placed, failures, analyst verdicts, errors
     reads   Bot rules.md         "## Never buy" tickers (no new entries in them) and
                                  "## Notes for the analyst" (shown to the Claude analyst)
@@ -27,9 +29,12 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.services.trading import adapt
+
 ET = ZoneInfo("America/New_York")
 RULES_FILE = "Bot rules.md"
 STATUS_FILE = "Status.md"
+ADAPT_FILE = "Self-adjustments.md"
 JOURNAL_DIR = "Journal"
 ENTRY_ACTIONS = ("buy", "short", "crypto_buy")
 MAX_NOTES_CHARS = 2000
@@ -137,6 +142,8 @@ def journal_lines(report: dict, now_et: datetime) -> list[str]:
                 "already placed" not in text
             ):
                 lines.append(f"- {t} ✅ {r.get('action')} {r.get('symbol')}: {text}")
+    for c in report.get("adapt_changes") or []:
+        lines.append(f"- {t} 🔧 the bot adjusted itself: {c['what']}. Why: {c['why']}")
     advice = (report.get("analyst") or {}).get("advise_only")
     reject_mult = (report.get("analyst") or {}).get("reject_mult") or 0
     for sym, d in ((report.get("analyst") or {}).get("decisions") or {}).items():
@@ -225,6 +232,8 @@ def status_note(report: dict, now: datetime, summary_line: str) -> str:
             out.append("")
     if "error" in report:
         out += [f"⚠️ Last cycle failed: {str(report['error'])[:300]}", ""]
+    if report.get("adapt"):
+        out += ["What it changed by itself, and why: [[Self-adjustments]].", ""]
     out += ["See [[Journal]] for every trade, and edit [[Bot rules]] to steer the bot.", ""]
     return "\n".join(out)
 
@@ -237,6 +246,11 @@ def record_cycle(
         return
     append_journal(folder, report, now)
     (folder / STATUS_FILE).write_text(status_note(report, now, summary_line), encoding="utf-8")
+    if report.get("adapt"):
+        from app.services.trading import analyst  # here, because analyst imports this module
+
+        log = adapt.read_log(analyst.state_dir())
+        (folder / ADAPT_FILE).write_text(adapt.note(report["adapt"], log, now), encoding="utf-8")
 
 
 # ---------- git sync ----------

@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from app.core.config import ALPACA_DATA_BASE_URL, ALPACA_PAPER_BASE_URL
-from app.services.trading import analyst, edgar, prediction, regime, rss, vault
+from app.services.trading import adapt, analyst, edgar, prediction, regime, rss, vault
 from app.services.trading.cli import parse_daily, state_from_responses
 from app.services.trading.config import DEFAULT, LIVE, BotConfig
 from app.services.trading.news import score_articles
@@ -651,6 +651,59 @@ def check_with_analyst(
     return prev
 
 
+def practice_bars(b: PaperBroker, symbols: list[str], start: datetime, end: datetime) -> dict:
+    """5-minute bars for the open practice trades (adapt.py)."""
+    return b.paged(
+        "/v2/stocks/bars",
+        {
+            "symbols": ",".join(symbols),
+            "timeframe": "5Min",
+            "feed": data_feed(),
+            "adjustment": "raw",
+            "limit": 10000,
+            "start": start.astimezone(UTC).isoformat(),
+            "end": end.astimezone(UTC).isoformat(),
+        },
+    )
+
+
+def start_adapting(b: PaperBroker, cfg: BotConfig, now: datetime, open_: bool, report: dict):
+    """Load the self-adjusting memory and update it from new prices (adapt.py). None = off or
+    broken: the bot then trades on the fixed rules, as it did before."""
+    if not adapt.enabled(cfg):
+        return None
+    try:
+        ad = adapt.load(analyst.state_dir())
+        if open_:
+            try:
+                changes = adapt.refresh(ad, lambda *a: practice_bars(b, *a), now, cfg)
+                if changes:
+                    report["adapt_changes"] = changes
+            except EngineError as exc:  # no prices now: keep what it knows, try again next cycle
+                report["adapt_error"] = str(exc)
+        return ad
+    except Exception as exc:  # noqa: BLE001 - an extra: a bug here must never stop trading
+        report["adapt_error"] = f"{type(exc).__name__}: {exc}"
+        report.pop("adapt_changes", None)
+        return None
+
+
+def finish_adapting(
+    ad: adapt.Adapt, signals: list[dict], cfg: BotConfig, now: datetime, report: dict, keep: bool
+) -> None:
+    """Start practice trades for this cycle's signals, save, and add the state to the report."""
+    try:
+        ad.observe(signals, now, cfg)
+        report["adapt"] = {
+            **ad.summary(now, cfg),
+            "always_on": sorted(cfg.entry_kinds or adapt.KINDS),
+        }
+        if keep:
+            adapt.save(ad, analyst.state_dir())
+    except Exception as exc:  # noqa: BLE001 - see start_adapting
+        report["adapt_error"] = f"{type(exc).__name__}: {exc}"
+
+
 def run(
     b: PaperBroker,
     *,
@@ -681,6 +734,10 @@ def run(
         "feed_headlines": data.get("feed_headlines", [])[:40],
         "rounds": [],
     }
+    base_cfg = cfg
+    adapting = start_adapting(b, cfg, now, data["market_open"], report)
+    if adapting is not None:
+        cfg = adapting.config(cfg)
     review: analyst.Review | None = None
     for rnd in range(MAX_ROUNDS):
         state, skipped = state_from_responses(
@@ -699,7 +756,10 @@ def run(
             drawdown_reset=reset,
             cfg=cfg,
         )
+        state.adapt = adapting
         plan = make_plan(state, cfg)
+        if rnd == 0 and adapting is not None:
+            finish_adapting(adapting, plan.signals, base_cfg, now, report, keep=not dry_run)
         plan.skipped.extend(skipped)
         plan.actions = vault.filter_entries(plan.actions, rules.never_buy, plan.skipped)
         if not dry_run:

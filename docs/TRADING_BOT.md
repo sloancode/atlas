@@ -249,6 +249,34 @@ its own 10%/30% limits. Nothing here can go above the owner-approved limits. The
 shows each strategy under `summary.strategies`, and the weekly scorecard reports them by kind.
 Turn a strategy off with `dip_buy` / `fade_short` in `config.py`.
 
+## Adjusting itself (2026-12-23, `adapt.py`)
+
+The owner asked for a bot that adjusts its strategies and recognizes patterns by itself. On the
+paper account, inside the hard limits, it now does three things:
+
+- **Practice trades.** Every stock signal is followed against real 5-minute prices without an
+  order, also for strategies that are switched off, until it would have hit its stop, its target
+  or the 3-day rule. Results are in R (1 R = the amount at risk), after 0.2% round-trip costs.
+- **Patterns.** Signals are compared by a fixed list of traits: strong or mild news, how far the
+  stock already moved today, volume, time of day, the 20 days before, and the market's trend. A
+  trait that clearly does worse than the rest of its strategy halves the size of new trades with
+  it; one that clearly does better gives 1.5x. The total multiplier never goes above 1.
+- **Strategies on and off.** Momentum (`ml`, `ms`), news shorts (`ns`), dip buys (`rl`) and fade
+  shorts (`fs`) can earn a real try at quarter size: 40 practice trades on 15 days, a profit after
+  costs that stands 2.5 standard errors above zero, still positive without its two best trades and
+  in the recent half. After 20 more trades with a negative average it goes back to practice, and
+  only new results count for a return. At most one is switched on per day. Crypto breakouts are
+  never switched on (owner, 2026-12-23), and good-news buys are never switched off here.
+
+What it changed, when and why: the Journal (🔧 lines) and `Self-adjustments.md` in the vault, and
+`adapt_log.jsonl` in the bot's state folder. `ATLAS_ADAPT=off` in the server's settings file turns
+it off; `adapt_kinds` in `config.py` lists what it may switch on.
+
+Limits: it needs weeks of signals before it can act; some changes will still be luck; crypto is
+not practised; practice trades ignore exits on bad news and the Claude analyst; shorts are only
+practised when the bot has looked up that the stock is easy to borrow, which it does for falling
+or bad-news stocks, so fade shorts get almost no practice yet.
+
 ## AI analyst (2026-11-30, `analyst.py`)
 
 With the repository secret `ANTHROPIC_API_KEY` set, Claude reviews every new trade the rules

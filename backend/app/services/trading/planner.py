@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from app.services.market.indicators import atr
+from app.services.trading import adapt as adapting
 from app.services.trading.config import DEFAULT, LEVERAGED_ETFS, BotConfig
 from app.services.trading.learning import KINDS
 from app.services.trading.learning import kind_of as _kind_of
@@ -124,6 +125,7 @@ class State:
     # strategies.py: {kind: {"status", "mult", "cap_pct", "note", ...}}; empty = no caps
     allocation: dict[str, dict] = field(default_factory=dict)
     learning: dict = field(default_factory=dict)  # learning report, shown in the summary
+    adapt: adapting.Adapt | None = None  # patterns and self-switched strategies (adapt.py)
 
 
 @dataclass
@@ -151,6 +153,8 @@ class Plan:
     actions: list[Action] = field(default_factory=list)
     skipped: list[dict] = field(default_factory=list)
     summary: dict = field(default_factory=dict)
+    # Every stock signal found in entry hours, switched on or off: practice trades (adapt.py)
+    signals: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -175,6 +179,8 @@ class Signal:
     why: str
     kind: str = ""  # strategy code for learning.py; "" = derived from news/direction
     target_r: float | None = None  # take-profit multiple; None = cfg.target_r
+    size_factor: float = 1.0  # from patterns in earlier signals (adapt.py)
+    pattern_note: str = ""
 
 
 def _cid(cfg: BotConfig, now_et: datetime, kind: str, symbol: str) -> str:
@@ -643,6 +649,40 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
     # 3) Signals
     frac = _session_fraction(now_et)
     signals: list[Signal] = []
+
+    def code(sig: Signal) -> str:  # signal kind for learning.py
+        if sig.kind:
+            return sig.kind
+        return ("n" if sig.news else "m") + ("l" if sig.direction == "long" else "s")
+
+    def adapt_to(sig: Signal, snap: Snapshot, daily: pd.DataFrame) -> None:
+        """Practise this signal and size it by the patterns found so far (adapt.py)."""
+        kind = code(sig)
+        traits = adapting.features(
+            last=sig.last,
+            prev_close=snap.prev_close,
+            volume=snap.volume,
+            daily=daily,
+            news_score=sig.news,
+            session_frac=frac,
+            now=st.now,
+            market=st.daily.get(MARKET),
+        )
+        sig.size_factor, sig.pattern_note = st.adapt.factor(kind, traits)
+        if _hhmm(cfg.first_entry_et) <= t <= _hhmm(cfg.last_entry_et):
+            d = sig.stop_dist if sig.direction == "long" else -sig.stop_dist
+            plan.signals.append(
+                {
+                    "symbol": sig.symbol,
+                    "kind": kind,
+                    "side": sig.direction,
+                    "entry": sig.last,
+                    "stop": round(sig.last - d, 4),
+                    "target": round(sig.last + d * (sig.target_r or cfg.target_r), 4),
+                    "traits": traits,
+                }
+            )
+
     for sym, snap in st.snapshots.items():
         if sym in held or sym in pending_entries:
             continue
@@ -670,6 +710,8 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
                     {"symbol": sym, "reason": "short signal, but not easy to borrow (or unknown)"}
                 )
                 continue
+        if st.adapt is not None and not (cfg.skip_leveraged_etfs and sym in LEVERAGED_ETFS):
+            adapt_to(sig, snap, daily)
         if sym in recent:
             plan.skipped.append(
                 {"symbol": sym, "reason": f"traded in the last {cfg.cooldown_minutes} min"}
@@ -689,13 +731,15 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
             continue
         signals.append(sig)
 
-    def code(sig: Signal) -> str:  # signal kind for learning.py
-        if sig.kind:
-            return sig.kind
-        return ("n" if sig.news else "m") + ("l" if sig.direction == "long" else "s")
+    def size_of(sig: Signal) -> float:
+        """Size multiplier: the strategy's record x this signal's pattern, never above 1."""
+        mult = st.size_mult.get(code(sig), 1.0)
+        if st.adapt is not None:
+            mult = min(1.0, st.adapt.max_mult(code(sig), cfg), mult * sig.size_factor)
+        return mult
 
     # Kinds with a better track record rank first (learning.py / strategies.py)
-    signals.sort(key=lambda s: s.strength * st.size_mult.get(code(s), 1.0), reverse=True)
+    signals.sort(key=lambda s: s.strength * size_of(s), reverse=True)
 
     # Exposure per strategy, from the entry that opened each held stock (strategies.py caps)
     entry_kind: dict[str, tuple[datetime, str]] = {}
@@ -753,7 +797,7 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
         kind = code(sig)
         if not reason and cfg.entry_kinds is not None and kind not in cfg.entry_kinds:
             reason = f"{KINDS.get(kind, kind)} is switched off (config.entry_kinds)"
-        mult = st.size_mult.get(kind, 1.0) * brake
+        mult = size_of(sig) * brake
         alloc = st.allocation.get(kind) or {}
         if not reason and mult <= 0:
             reason = f"strategy paused ({alloc.get('note') or 'losing record'})"
@@ -791,7 +835,8 @@ def make_plan(st: State, cfg: BotConfig = DEFAULT) -> Plan:
                 "buy" if long else "short",
                 sig.symbol,
                 f"{sig.why}; ~${value:,.0f}, risk ~${qty * sig.stop_dist:,.0f}"
-                + (f"; size x{mult:g} from this strategy's track record" if mult < 1 else ""),
+                + (f"; size x{mult:g} from this strategy's track record" if mult < 1 else "")
+                + (f"; {sig.pattern_note}" if sig.pattern_note else ""),
                 side="buy" if long else "sell",
                 qty=qty,
                 type="market",
