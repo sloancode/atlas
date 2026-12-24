@@ -210,6 +210,9 @@ def test_dry_run_places_nothing(monkeypatch, capsys):
     posted = respx.post(f"{T}/v2/orders")
     monkeypatch.setenv("ALPACA_API_KEY_ID", "PK")
     monkeypatch.setenv("ALPACA_API_SECRET_KEY", "SECRETVALUE")
+    # LIVE no longer opens breakouts; switch them on here so there is an order to not place.
+    crypto_on = dataclasses.replace(engine.LIVE, entry_kinds=frozenset({"nl", "cb"}))
+    monkeypatch.setattr(engine, "LIVE", crypto_on)
     assert engine.main(["--paper", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert not posted.called and "SECRETVALUE" not in out
@@ -370,7 +373,7 @@ def test_market_open_run_scans_news_first_and_screens_movers(monkeypatch):
     asked = snaps.calls[0].request.url.params["symbols"].split(",")
     assert asked == ["ACME", "THIN", "BIG"]  # news first; PENY under $5 never asked for
     assert daily.calls[0].request.url.params["symbols"] == ",".join(regime.REGIME_SYMBOLS)
-    assert daily.calls[1].request.url.params["symbols"] == "ACME,BIG"  # THIN screened out
+    assert daily.calls[1].request.url.params["symbols"] == "ACME,BIG,SPY"  # THIN screened out
     assert [d["symbol"] for d in report["screened_out"]] == ["THIN"]
     assert report["news_scores"]["ACME"]["score"] == 2
     assert report["crypto_pairs"] == list(engine.DEFAULT.crypto_pairs)

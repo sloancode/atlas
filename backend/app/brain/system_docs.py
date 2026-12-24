@@ -102,6 +102,8 @@ RISK_FIELDS = (
     "target_r",
     "max_hold_days",
     "one_entry_per_day",
+    "reentry_wait_days",
+    "max_per_theme",
     "first_entry_et",
     "last_entry_et",
 )

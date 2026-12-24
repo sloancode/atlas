@@ -59,6 +59,7 @@ from app.services.trading.learning import learn, trades_from_orders
 from app.services.trading.news import PRICE_WORDS, score_articles
 from app.services.trading.planner import (
     ET,
+    MARKET,
     Action,
     Asset,
     ClosedOrder,
@@ -889,6 +890,9 @@ def run_backtest(
                         snap = m.snapshot(sym, t)
                         if snap:
                             snaps[sym], daily[sym] = snap, m.prior_daily(sym, et.date())
+                spy = m.prior_daily(MARKET, et.date())
+                if spy is not None:  # the planner's theme limit needs the market's own move
+                    daily.setdefault(MARKET, spy)
             window = t - timedelta(days=HISTORY_DAYS)
             recent_fills = [f for f in sim.fills if _dt(f["filled_at"]) >= window]
             if learn_cache[0] != sim.version or et.minute == 0:
