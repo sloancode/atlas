@@ -1,8 +1,10 @@
 """Several strategies at once: scoring, pausing, budgets, and the two new signal types."""
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
+import pytest
 
 from app.services.trading import cli, strategies
 from app.services.trading.config import DEFAULT
@@ -217,8 +219,6 @@ def test_leftover_from_a_switched_off_strategy_is_closed():
 
 def test_soft_brakes_shrink_new_trades_after_a_bad_day_instead_of_stopping():
     import dataclasses
-
-import pytest
 
     snaps, bars = {"AAA": momentum_snap()}, {"AAA": daily()}
     hard = make_plan(base_state(snapshots=snaps, daily=bars, last_equity=105_000.0))  # -4.8%
